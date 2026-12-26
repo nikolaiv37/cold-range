@@ -5,67 +5,44 @@ import type { Athlete } from '../sim/athlete';
 import type { CoursePoint } from '../sim/course';
 import { clamp, lerp, smooth } from '../sim/math';
 import type { Race } from '../sim/race';
+import { BONE, BONES, FORE, SHIN, THIGH, UPPER, bodyGeometry, bodyMaterials } from './body';
 import { box, instancedColors, merge, paint, partMaterial } from './geo';
 
 // Pose vector: positions are (right, up, forward) metres in the athlete's frame.
 const PEL = 0, PITCH = 3, ROLL = 4, YAW = 5, FL = 6, FR = 11, HL = 16, HR = 19, GL = 22, GR = 25, TL = 28, TR = 31, HEADP = 34, HEADY = 35, RIF = 36, SPIN = 37, KNEE = 38, N = 39;
 type Pose = Float32Array;
-const THIGH = 0.45, SHIN = 0.46, UPPER = 0.29, FORE = 0.27, ANKLE = 0.11, POLE = 1.46;
-const PARTS = ['torso', 'bib', 'head', 'upper', 'fore', 'thigh', 'shin', 'boot', 'ski', 'pole', 'rifle'] as const;
+const ANKLE = 0.11, POLE = 1.46, NEAR = 14; // NEAR: metres within which the detailed body is drawn
+/** Rigid equipment. The body itself is one skinned mesh. */
+const PARTS = ['boot', 'ski', 'pole', 'rifle'] as const;
 type Part = (typeof PARTS)[number];
-
-const lathe = (pts: [number, number][], seg = 12): THREE.BufferGeometry => new THREE.LatheGeometry(pts.map(([r, y]) => new THREE.Vector2(r, y)), seg);
-const limb = (r0: number, bulge: number, r1: number, len: number, seg = 7): THREE.BufferGeometry =>
-  lathe([[0, -r0 * 0.9], [r0 * 0.75, -r0 * 0.6], [r0, 0], [bulge, len * 0.32], [lerp(bulge, r1, 0.6), len * 0.68], [r1, len], [r1 * 0.7, len + r1 * 0.6], [0, len + r1 * 0.85]], seg);
+type Bone = keyof typeof BONE;
+const SKINS = ['#e8b79c', '#dba585', '#f0c6ad', '#c98f6c', '#e3ae92', '#f3cfb8'], HAIR = ['#3a2618', '#6b4a2b', '#1d1511', '#a5773f', '#c9a15c', '#4d3220'];
 
 function geometries(): Record<Part, THREE.BufferGeometry> {
-  const torso = merge([
-    paint(lathe([[0, -0.12], [0.1, -0.1], [0.155, -0.02], [0.15, 0.08], [0.135, 0.17], [0.165, 0.32], [0.18, 0.42], [0.15, 0.49], [0.07, 0.53], [0.058, 0.58]], 12).scale(1.06, 1, 0.72), '#ffffff', 1),
-    paint(new THREE.TorusGeometry(0.146, 0.016, 4, 12).rotateX(Math.PI / 2).scale(1.06, 1.6, 0.74).translate(0, 0.1, 0), '#ffffff', 2),
-    paint(new THREE.SphereGeometry(0.085, 7, 5).translate(0.185, 0.45, 0), '#ffffff', 2), paint(new THREE.SphereGeometry(0.085, 7, 5).translate(-0.185, 0.45, 0), '#ffffff', 2),
-  ]);
-  // Bib: a shell with the start number front and back.
-  const bib = new THREE.CylinderGeometry(0.176, 0.148, 0.3, 20, 1, true).scale(1.08, 1, 0.76).translate(0, 0.31, 0);
-  const head = merge([
-    paint(new THREE.SphereGeometry(0.1, 11, 8).scale(0.86, 1.12, 1).translate(0, 0.14, 0.02), '#e0b092'),
-    paint(new THREE.CylinderGeometry(0.05, 0.055, 0.1, 8).translate(0, 0.03, 0), '#e0b092'),
-    paint(new THREE.SphereGeometry(0.108, 11, 5, 0, Math.PI * 2, 0, 1.45).scale(0.9, 1.05, 1.04).translate(0, 0.165, 0.008), '#ffffff', 2),
-    paint(new THREE.TorusGeometry(0.1, 0.013, 3, 12).rotateX(Math.PI / 2).scale(0.92, 1.2, 1.06).translate(0, 0.182, 0.008), '#ffffff', 1),
-    paint(new THREE.SphereGeometry(0.09, 12, 6, 0.35, 2.45, 1.2, 0.62).scale(1, 0.95, 1.12).translate(0, 0.14, 0.022), '#141a24'),
-    paint(new THREE.ConeGeometry(0.018, 0.045, 5).rotateX(0.4).translate(0, 0.112, 0.118), '#d9a284'),
-    paint(new THREE.SphereGeometry(0.022, 6, 5).translate(0.088, 0.13, 0), '#d9a284'), paint(new THREE.SphereGeometry(0.022, 6, 5).translate(-0.088, 0.13, 0), '#d9a284'),
-  ]);
   const ski: THREE.BufferGeometry[] = [];
-  { const L = 1.9, shape = new THREE.BoxGeometry(0.046, 0.018, L, 1, 1, 14).translate(0, 0.012, 0.12), p = shape.getAttribute('position');
-    for (let i = 0; i < p.count; i++) { const z = p.getZ(i) - 0.12, tip = smooth(0.72, 0.95, z), tail = smooth(-0.86, -0.95, z); p.setY(i, p.getY(i) + tip * tip * 0.11 + tail * 0.015); p.setX(i, p.getX(i) * (1 - tip * 0.55 - tail * 0.2)); }
+  { const L = 1.9, shape = new THREE.BoxGeometry(0.046, 0.016, L, 2, 1, 44).translate(0, 0.012, 0.12), p = shape.getAttribute('position');
+    for (let i = 0; i < p.count; i++) { const z = p.getZ(i) - 0.12, tip = smooth(0.66, 1.0, z) * 1.5, tail = smooth(-0.86, -0.95, z); p.setY(i, p.getY(i) + tip * tip * 0.11 + tail * 0.015); p.setX(i, p.getX(i) * (1 - tip * 0.55 - tail * 0.2)); }
     shape.computeVertexNormals(); ski.push(paint(shape, '#ffffff', 2), paint(box(0.047, 0.004, 0.34, 0, 0.0225, 0.62), '#f7f9fc'), paint(box(0.047, 0.004, 0.3, 0, 0.0225, -0.52), '#1a1f29'), paint(box(0.05, 0.025, 0.26, 0, 0.03, 0.06), '#1a1f29')); }
-  const rifle = merge([
-    paint(box(0.035, 0.09, 0.34, 0, -0.03, 0.02), '#8d5a34'), paint(box(0.03, 0.12, 0.05, 0, -0.045, -0.16), '#2a2f38'), paint(box(0.032, 0.1, 0.045, 0, -0.1, 0.12), '#8d5a34'), paint(box(0.034, 0.05, 0.36, 0, -0.025, 0.34), '#ffffff', 2),
-    paint(new THREE.CylinderGeometry(0.011, 0.012, 0.64, 8).rotateX(Math.PI / 2).translate(0, 0.02, 0.58), '#1c2027'), paint(new THREE.CylinderGeometry(0.017, 0.017, 0.07, 8).rotateX(Math.PI / 2).translate(0, 0.055, 0.1), '#1c2027'),
-    paint(new THREE.CylinderGeometry(0.014, 0.014, 0.05, 8).rotateX(Math.PI / 2).translate(0, 0.05, 0.86), '#1c2027'), paint(box(0.02, 0.05, 0.2, 0.0, -0.075, 0.28), '#ffc52e'),
-  ]);
   return {
-    torso, bib, head,
-    upper: paint(limb(0.056, 0.052, 0.042, UPPER), '#ffffff', 1),
-    fore: merge([paint(limb(0.043, 0.042, 0.03, FORE), '#ffffff', 1), paint(new THREE.SphereGeometry(0.046, 6, 5).scale(0.85, 1.25, 1).translate(0, FORE + 0.035, 0), '#20252f')]),
-    thigh: merge([paint(limb(0.088, 0.088, 0.058, THIGH, 8), '#ffffff', 1), paint(box(0.012, 0.36, 0.05, 0.082, 0.19, 0).rotateZ(0.04), '#ffffff', 2), paint(box(0.012, 0.36, 0.05, -0.082, 0.19, 0).rotateZ(-0.04), '#ffffff', 2)]),
-    shin: paint(limb(0.057, 0.061, 0.038, SHIN), '#ffffff', 1),
-    boot: merge([paint(new THREE.CapsuleGeometry(0.045, 0.17, 2, 6).rotateX(Math.PI / 2).scale(0.92, 0.95, 1).translate(0, 0.07, 0.045), '#eef1f6'), paint(new THREE.CylinderGeometry(0.047, 0.05, 0.13, 9).translate(0, 0.14, -0.015), '#1e232d'), paint(box(0.075, 0.02, 0.25, 0, 0.03, 0.04), '#ff5a1f')]),
+    rifle: rifleGeometry(),
+    // Skate boot: stiff shell, high cuff with a buckle, sole and heel.
+    boot: merge([
+      paint(new THREE.CapsuleGeometry(0.043, 0.17, 6, 14).rotateX(Math.PI / 2).scale(0.94, 0.9, 1).translate(0, 0.068, 0.045), '#eef1f6'), paint(new THREE.SphereGeometry(0.044, 12, 8).scale(1, 0.95, 1.2).translate(0, 0.075, -0.055), '#20262f'),
+      paint(new THREE.CylinderGeometry(0.046, 0.05, 0.05, 16).translate(0, 0.105, -0.018), '#1b212b'), paint(box(0.074, 0.014, 0.06, 0, 0.112, 0.055), '#c8ced8'), paint(box(0.07, 0.018, 0.27, 0, 0.028, 0.035), '#12161d'), paint(box(0.012, 0.03, 0.12, 0.041, 0.07, 0.03), '#ff5a1f'), paint(box(0.012, 0.03, 0.12, -0.041, 0.07, 0.03), '#ff5a1f')]),
     ski: merge(ski),
     // Pole runs from the grip at the origin to its tip along +Y.
-    pole: merge([paint(new THREE.CylinderGeometry(0.0065, 0.0095, POLE, 6).translate(0, POLE / 2, 0), '#22272f'), paint(new THREE.CylinderGeometry(0.0125, 0.0125, 0.42, 6).translate(0, 0.55, 0), '#ffffff', 2), paint(new THREE.CylinderGeometry(0.017, 0.016, 0.17, 7).translate(0, 0.02, 0), '#3a2f28'), paint(new THREE.CylinderGeometry(0.036, 0.012, 0.03, 8).translate(0, POLE - 0.05, 0), '#20242c')]),
-    rifle,
+    pole: merge([paint(new THREE.CylinderGeometry(0.0058, 0.0085, POLE, 8).translate(0, POLE / 2, 0), '#171b22'), paint(new THREE.CylinderGeometry(0.0098, 0.0104, 0.34, 8).translate(0, 0.6, 0), '#ffffff', 2), paint(new THREE.CylinderGeometry(0.0094, 0.0098, 0.05, 8).translate(0, 0.86, 0), '#ff5a1f'), paint(new THREE.CylinderGeometry(0.0165, 0.0145, 0.16, 10).translate(0, 0.02, 0), '#b98b5e'), paint(new THREE.SphereGeometry(0.018, 10, 6).scale(1, 0.6, 1).translate(0, -0.062, 0), '#171b22'), paint(new THREE.TorusGeometry(0.036, 0.0045, 5, 14).scale(0.6, 1.25, 1).translate(0, 0.02, -0.02), '#11151b'), paint(new THREE.CylinderGeometry(0.031, 0.009, 0.022, 10, 1, false, 0, Math.PI * 1.15).translate(0, POLE - 0.05, 0), '#171b22'), paint(new THREE.ConeGeometry(0.005, 0.035, 6).rotateX(Math.PI).translate(0, POLE - 0.005, 0), '#aab3c0')]),
   };
 }
 
-function bibTexture(): THREE.CanvasTexture {
-  const e = document.createElement('canvas'); e.width = 1024; e.height = 512; const c = e.getContext('2d')!;
-  c.textAlign = 'center'; c.textBaseline = 'middle';
-  for (let i = 0; i < 32; i++) {
-    const x = (i % 8) * 128, y = Math.floor(i / 8) * 128; c.fillStyle = '#fbfcfe'; c.fillRect(x, y, 128, 128); c.fillStyle = '#ff5a1f'; c.fillRect(x, y, 128, 15); c.fillStyle = '#10233f'; c.fillRect(x, y + 113, 128, 15);
-    c.font = '800 80px "Avenir Next Condensed", "Arial Narrow", Arial'; c.fillText(String(i + 1), x + 64, y + 68);
-  }
-  const t = new THREE.CanvasTexture(e); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8; return t;
+/** A straight-pull biathlon rifle: cut-out wooden stock, barrel with snow cover, diopter and globe sights, spare magazines and sling. */
+function rifleGeometry(): THREE.BufferGeometry {
+  const s = new THREE.Shape(); ([[-0.2, 0.03], [-0.02, 0.012], [0.02, 0.0], [0.1, 0.004], [0.52, 0.0], [0.56, -0.012], [0.54, -0.034], [0.26, -0.05], [0.16, -0.05], [0.13, -0.066], [0.105, -0.14], [0.06, -0.145], [0.052, -0.09], [0.02, -0.062], [-0.06, -0.075], [-0.12, -0.12], [-0.2, -0.13]] as const).forEach(([x, y], i) => (i ? s.lineTo(x, y) : s.moveTo(x, y)));
+  const hole = new THREE.Path(); ([[-0.165, -0.005], [-0.165, -0.092], [-0.125, -0.085], [-0.07, -0.045], [-0.03, -0.035], [-0.05, -0.012]] as const).forEach(([x, y], i) => (i ? hole.lineTo(x, y) : hole.moveTo(x, y))); s.holes.push(hole);
+  const stock = new THREE.ExtrudeGeometry(s, { depth: 0.022, bevelEnabled: true, bevelSize: 0.006, bevelThickness: 0.007, bevelSegments: 3, curveSegments: 4 }).translate(0, 0, -0.011).rotateY(-Math.PI / 2), tube = (r: number, l: number, y: number, z: number, n = 12): THREE.BufferGeometry => new THREE.CylinderGeometry(r, r, l, n).rotateX(Math.PI / 2).translate(0, y, z);
+  const parts = [paint(stock, '#9a6236'), paint(box(0.03, 0.17, 0.014, 0, -0.05, -0.213), '#15191f'), paint(box(0.028, 0.034, 0.19, 0, 0.02, 0.07), '#20252d'), paint(tube(0.0105, 0.6, 0.024, 0.45), '#191d24'), paint(tube(0.014, 0.1, 0.024, 0.8), '#2a3039'), paint(tube(0.012, 0.045, 0.062, -0.01), '#12151b'), paint(tube(0.019, 0.012, 0.062, -0.036), '#12151b'), paint(box(0.01, 0.03, 0.03, 0, 0.042, -0.005), '#20252d'), paint(tube(0.0125, 0.05, 0.062, 0.8), '#12151b'), paint(box(0.007, 0.03, 0.02, 0, 0.042, 0.8), '#20252d'), paint(box(0.02, 0.02, 0.012, -0.024, 0.025, 0.03), '#aeb6c2'), paint(new THREE.SphereGeometry(0.009, 8, 6).translate(-0.04, 0.02, 0.028), '#15191f')];
+  for (let i = 0; i < 4; i++) parts.push(paint(box(0.017, 0.05, 0.03, 0, -0.066, 0.23 + i * 0.042), i ? '#ffc52e' : '#2a3039')); parts.push(paint(box(0.026, 0.016, 0.17, 0, -0.045, 0.292), '#20252d'), paint(box(0.022, 0.004, 0.34, 0, 0.012, 0.32), '#ffffff', 2));
+  const sling = new THREE.CatmullRomCurve3([new THREE.Vector3(0, -0.05, 0.42), new THREE.Vector3(0.02, -0.15, 0.24), new THREE.Vector3(0.02, -0.17, 0.02), new THREE.Vector3(0, -0.12, -0.17)]); parts.push(paint(new THREE.TubeGeometry(sling, 14, 0.007, 5).scale(1.6, 1, 1), '#11151b')); return merge(parts);
 }
 
 interface Slot { cur: Pose; yaw: number; turn: number; mode: string; since: number; kick: number; cheer: boolean; x: number; y: number; z: number; tipL: THREE.Vector3; tipR: THREE.Vector3; fx: number; fz: number; plant: number; side: number }
@@ -79,50 +56,63 @@ export class Athletes {
   private R = new THREE.Vector3(); private U = new THREE.Vector3(); private F = new THREE.Vector3(); private O = new THREE.Vector3();
   private v = Array.from({ length: 24 }, () => new THREE.Vector3());
   private cx = new THREE.Vector3(); private cy = new THREE.Vector3(); private cz = new THREE.Vector3();
+  private bodies: THREE.Mesh[] = []; private bones: THREE.DataTexture; private mats = new Float32Array(T.race.field * BONES * 12); private looks = new Float32Array(T.race.field * 13); private shown = new Uint8Array(T.race.field);
   hidePlayer = false;
   /** set by the renderer: called when a skating push ends, for snow spray and tracks */
+  private gun = new THREE.Vector3(); private aim = new THREE.Vector3(); private top = new THREE.Vector3();
+  private gear: Float32Array; private order: Int16Array; private packed = 0;
   onPush: ((a: Athlete, x: number, y: number, z: number, fx: number, fz: number, side: number) => void) | null = null;
 
-  constructor(private count: number = T.race.field) {
-    const g = geometries(); g.bib = Athletes.bibUv(g.bib); const mat = partMaterial({ roughness: 0.55 });
-    const bm = new THREE.MeshStandardMaterial({ map: bibTexture(), roughness: 0.7 });
-    bm.onBeforeCompile = (s) => {
-      s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nattribute float num;').replace('#include <uv_vertex>', '#include <uv_vertex>\nvMapUv=vec2((mod(num,8.)+uv.x)/8.,1.-(floor(num/8.)+1.-uv.y)/4.);');
-    };
+  constructor(count: number = T.race.field) {
+    this.gear = new Float32Array(count * PARTS.length * 6); this.order = new Int16Array(count).fill(-1);
+    const g = geometries(), mat = partMaterial({ roughness: 0.42 });
     for (const k of PARTS) {
-      const n = count * (['upper', 'fore', 'thigh', 'shin', 'boot', 'ski', 'pole'].includes(k) ? 2 : 1);
-      const m = new THREE.InstancedMesh(g[k], k === 'bib' ? bm : mat, n); m.frustumCulled = false; m.castShadow = true; m.receiveShadow = k !== 'pole';
-      m.instanceMatrix.setUsage(THREE.DynamicDrawUsage); m.instanceMatrix.array.fill(0);
-      if (k !== 'bib') instancedColors(g[k], n); else { const num = new THREE.InstancedBufferAttribute(new Float32Array(n), 1); for (let i = 0; i < n; i++) num.setX(i, i); g.bib.setAttribute('num', num); }
-      this.meshes[k] = m; this.group.add(m);
+      const n = count * (k === 'rifle' ? 1 : 2), m = new THREE.InstancedMesh(g[k], mat, n); m.frustumCulled = false; m.castShadow = true; m.receiveShadow = k !== 'pole';
+      m.instanceMatrix.setUsage(THREE.DynamicDrawUsage); m.instanceMatrix.array.fill(0); instancedColors(g[k], n); this.meshes[k] = m; this.group.add(m);
+    }
+    this.bones = new THREE.DataTexture(this.mats, BONES * 3, count, THREE.RGBAFormat, THREE.FloatType); this.bones.needsUpdate = true;
+    const bm = bodyMaterials(this.bones);
+    for (const [fine, shadow] of [[true, false], [false, true], [false, true]] as const) {
+      const src = bodyGeometry(fine), ig = new THREE.InstancedBufferGeometry(); ig.index = src.index; for (const [k, a] of Object.entries(src.attributes)) ig.setAttribute(k, a);
+      for (const [k, w] of [['row', 1], ['bulk', 1], ['iA', 3], ['iB', 3], ['iC', 3], ['iD', 3]] as const) ig.setAttribute(k, new THREE.InstancedBufferAttribute(new Float32Array(count * w), w).setUsage(THREE.DynamicDrawUsage));
+      const m: THREE.Mesh = new THREE.Mesh(ig, bm.main); m.customDepthMaterial = bm.depth; m.frustumCulled = false; m.receiveShadow = true; m.castShadow = shadow; if (shadow && this.bodies.length === 2) m.material = new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false }); this.bodies.push(m); this.group.add(m);
     }
     for (let i = 0; i < count; i++) this.slots.push({ cur: new Float32Array(N), yaw: 0, turn: 0, mode: '', since: 0, kick: 0, cheer: false, x: 0, y: 0, z: 0, tipL: new THREE.Vector3(), tipR: new THREE.Vector3(), fx: 1, fz: 0, plant: 0, side: 1 });
   }
 
-  /** Front and back halves of the shell each carry the full number. */
-  private static bibUv(src: THREE.BufferGeometry): THREE.BufferGeometry {
-    const g = src.toNonIndexed(), uv = g.getAttribute('uv');
-    for (let i = 0; i < uv.count; i += 3) {
-      const mid = (uv.getX(i) + uv.getX(i + 1) + uv.getX(i + 2)) / 3, centre = Math.round(mid * 2) / 2;
-      for (let j = i; j < i + 3; j++) uv.setX(j, clamp((uv.getX(j) - centre) * 2 * 1.45 + 0.5, 0.01, 0.99));
-    }
-    return g;
-  }
-
   setRace(race: Race): void {
-    const A = new THREE.Color(), B = new THREE.Color();
+    const A = new THREE.Color(), B = new THREE.Color(), C = new THREE.Color();
     for (const a of race.athletes) {
       const [p, s] = countryByCode(a.country).suit; A.set(p); B.set(s);
       for (const k of PARTS) {
-        if (k === 'bib') continue;
-        const m = this.meshes[k], two = m.count === this.count * 2, ia = m.geometry.getAttribute('iA'), ib = m.geometry.getAttribute('iB');
-        const S = k === 'ski' && B.r + B.g + B.b > 2 ? A : B; // white skis would vanish on snow
-        for (const i of two ? [a.id * 2, a.id * 2 + 1] : [a.id]) { ia.setXYZ(i, A.r, A.g, A.b); ib.setXYZ(i, S.r, S.g, S.b); }
-        ia.needsUpdate = ib.needsUpdate = true;
+        const S = k === 'ski' && B.r + B.g + B.b > 2 ? A : B, o = (a.id * PARTS.length + PARTS.indexOf(k)) * 6; // white skis would vanish on snow
+        A.toArray(this.gear, o); S.toArray(this.gear, o + 3);
       }
+      // Everybody looks a little different, but the same person always looks the same.
+      let h = 7; for (const c of a.name) h = (h * 31 + c.charCodeAt(0)) >>> 0; const L = this.looks, o = a.id * 13; L[o] = 0.95 + ((h >> 4) % 100) / 1000;
+      [A, B, C.set(SKINS[h % SKINS.length]!)].forEach((c, i) => c.toArray(L, o + 1 + i * 3)); C.set(HAIR[(h >> 8) % HAIR.length]!).toArray(L, o + 10);
       const sl = this.slots[a.id]!; sl.mode = ''; sl.turn = 0; sl.cheer = false; sl.kick = 0; this.idle(sl.cur);
     }
-    for (const k of PARTS) this.meshes[k].instanceMatrix.array.fill(0);
+    this.order.fill(-1); this.mats.fill(0);
+  }
+  /** Takes the next free place in the equipment buffers and colours it for this athlete. */
+  private pack(id: number): number {
+    const at = this.packed++, G = this.gear; if (this.order[at] === id) return at; this.order[at] = id;
+    for (let p = 0; p < PARTS.length; p++) {
+      const m = this.meshes[PARTS[p]!], w = PARTS[p] === 'rifle' ? 1 : 2, a = m.geometry.getAttribute('iA'), b = m.geometry.getAttribute('iB'), o = (id * PARTS.length + p) * 6;
+      for (let i = at * w; i < at * w + w; i++) { a.setXYZ(i, G[o]!, G[o + 1]!, G[o + 2]!); b.setXYZ(i, G[o + 3]!, G[o + 4]!, G[o + 5]!); } a.needsUpdate = b.needsUpdate = true;
+    }
+    return at;
+  }
+  /** Chooses the detailed or the simple body for everybody who is visible. */
+  private sort(race: Race, cam: THREE.Vector3, zoom: number): void {
+    // The simple body also stands in for the detailed one when shadows are drawn.
+    const n = [0, 0, 0]; for (const a of race.athletes) {
+      if (!this.shown[a.id]) continue; const s = this.slots[a.id]!, near = Math.hypot(s.x - cam.x, s.z - cam.z) * zoom < NEAR, o = a.id * 13; for (const f of near ? [0, 2] : [1]) {
+      const g = this.bodies[f]!.geometry, i = n[f]!; n[f] = i + 1;
+      g.getAttribute('row').setX(i, a.id); g.getAttribute('bulk').setX(i, this.looks[o]!); (['iA', 'iB', 'iC', 'iD'] as const).forEach((k, q) => g.getAttribute(k).setXYZ(i, this.looks[o + 1 + q * 3]!, this.looks[o + 2 + q * 3]!, this.looks[o + 3 + q * 3]!)); }
+    }
+    this.bodies.forEach((m, f) => { const g = m.geometry as THREE.InstancedBufferGeometry; g.instanceCount = n[f]!; m.visible = n[f]! > 0; for (const k of ['row', 'bulk', 'iA', 'iB', 'iC', 'iD']) g.getAttribute(k).needsUpdate = true; }); this.bones.needsUpdate = true;
   }
   kick(id: number): void { this.slots[id]!.kick = 1; }
   cheer(id: number): void { this.slots[id]!.cheer = true; }
@@ -147,9 +137,9 @@ export class Athletes {
   private skate(t: Pose, a: Athlete, slope: number): void {
     const st = a.stroke, g = a.strokeCount % 2 ? 1 : -1, off = a.technique === 'offset', two = a.technique === 'twoSkate';
     const eff = 0.72 + a.effort * 0.14, push = smooth(0.48, 1, st), rec = smooth(0, 0.78, st);
-    const wide = (off ? 0.34 : 0.3) * eff, FG = g > 0 ? FR : FL, FO = g > 0 ? FL : FR;
+    const wide = (off ? 0.46 : 0.44) * eff, FG = g > 0 ? FR : FL, FO = g > 0 ? FL : FR;
     t.fill(0);
-    this.set(t, FG, g * (0.1 + wide * push), 0, 0.15 - 0.5 * push);
+    this.set(t, FG, g * (0.1 + wide * push), 0, 0.17 - 0.52 * push);
     this.set(t, FO, -g * (0.1 + wide - wide * rec), 0.17 * Math.sin(Math.PI * rec), -0.35 + 0.5 * rec);
     const v = off ? 0.36 : two ? 0.17 : 0.24;
     t[FG + 3] = g * v; t[FO + 3] = -g * v * (0.5 + 0.5 * (1 - rec)); t[FG + 4] = -g * push * 0.35; t[FO + 4] = g * (1 - rec) * 0.3;
@@ -163,9 +153,11 @@ export class Athletes {
     this.set(t, HL, -0.25 - 0.06 * (1 - reach), lerp(0.82, 1.27, reach) - lift + skew, lerp(-0.42, 0.46, reach) - skew);
     this.set(t, HR, 0.25 + 0.06 * (1 - reach), lerp(0.82, 1.27, reach) - lift - skew, lerp(-0.42, 0.46, reach) + skew);
     this.poles(t, planted, 0.3);
-    this.set(t, PEL, g * 0.13 * Math.sin(Math.PI * clamp(st * 1.05, 0, 1)), 0.86 - 0.06 * push - 0.05 * crunch, -0.12 - 0.05 * crunch);
+    this.set(t, PEL, g * 0.13 * Math.sin(Math.PI * clamp(st * 1.05, 0, 1)), 0.89 - 0.07 * smooth(0.3, 0.62, st) + 0.03 * push - 0.055 * crunch, -0.1 - 0.06 * crunch);
+    // The hips cross over towards the ski that takes the weight next.
+    t[PEL]! -= g * 0.13 * push;
     t[PITCH] = (off ? 0.62 : 0.5) + 0.2 * crunch + Math.max(0, slope) * 1.2 + a.effort * 0.02; t[ROLL] = g * 0.09 * Math.sin(Math.PI * st); t[YAW] = g * 0.12 * Math.cos(Math.PI * st);
-    t[HEADP] = -0.1; this.slots[a.id]!.plant = planted;
+    t[HEADP] = -0.02; this.slots[a.id]!.plant = planted;
   }
   private tuck(t: Pose, a: Athlete, lean: number): void {
     t.fill(0); const b = Math.sin(a.heart * 6.28) * 0.004;
@@ -181,7 +173,7 @@ export class Athletes {
     t[FL] = -0.16 - 0.16 * plough; t[FR] = 0.16 + 0.16 * plough; t[FL + 3] = 0.3 * plough; t[FR + 3] = -0.3 * plough; this.poles(t, 0, 0.45);
   }
   private prone(t: Pose): void {
-    t.fill(0); this.set(t, PEL, 0.04, 0.15, -0.62); t[PITCH] = 1.38;
+    t.fill(0); this.set(t, PEL, 0.04, 0.085, -0.6); t[PITCH] = 1.24;
     this.set(t, FL, -0.42, 0.02, -1.4); this.set(t, FR, 0.5, 0.02, -1.36); t[FL + 3] = -1.25; t[FR + 3] = 1.25;
     this.set(t, HL, -0.03, 0.2, 0.36); this.set(t, HR, 0.1, 0.22, 0.12); this.groundPoles(t, 0.6); t[HEADP] = 0; t[RIF] = 1; t[KNEE] = 1;
   }
@@ -215,15 +207,20 @@ export class Athletes {
     return out.set(O.x + R.x * r + U.x * u + F.x * f, O.y + R.y * r + U.y * u + F.y * f, O.z + R.z * r + U.z * u + F.z * f);
   }
   /** Writes a matrix with +Y along (b - a) and +Z near the hint. */
-  private place(part: Part, i: number, at: THREE.Vector3, up: THREE.Vector3, hint: THREE.Vector3): void {
+  private place(part: Part | Bone, i: number, at: THREE.Vector3, up: THREE.Vector3, hint: THREE.Vector3): void {
     const { cx, cy, cz } = this; cy.copy(up).normalize(); cx.crossVectors(cy, hint).normalize(); cz.crossVectors(cx, cy);
-    const e = this.meshes[part].instanceMatrix.array, o = i * 16;
+    if (part in BONE) {
+      // Bones are stored as three rows of four, ready for a dot product in the shader.
+      const b = BONE[part as Bone], side = b > 2 ? i & 1 : 0, id = b > 2 ? i >> 1 : i, m = this.mats, q = (id * BONES + b + side) * 12;
+      m[q] = cx.x; m[q + 1] = cy.x; m[q + 2] = cz.x; m[q + 3] = at.x; m[q + 4] = cx.y; m[q + 5] = cy.y; m[q + 6] = cz.y; m[q + 7] = at.y; m[q + 8] = cx.z; m[q + 9] = cy.z; m[q + 10] = cz.z; m[q + 11] = at.z; return;
+    }
+    const e = this.meshes[part as Part].instanceMatrix.array, o = i * 16;
     e[o] = cx.x; e[o + 1] = cx.y; e[o + 2] = cx.z; e[o + 3] = 0; e[o + 4] = cy.x; e[o + 5] = cy.y; e[o + 6] = cy.z; e[o + 7] = 0; e[o + 8] = cz.x; e[o + 9] = cz.y; e[o + 10] = cz.z; e[o + 11] = 0; e[o + 12] = at.x; e[o + 13] = at.y; e[o + 14] = at.z; e[o + 15] = 1;
   }
   private hide(id: number): void {
-    for (const k of PARTS) { const m = this.meshes[k], two = m.count === this.count * 2, e = m.instanceMatrix.array; for (let i = two ? id * 2 : id; i < (two ? id * 2 + 2 : id + 1); i++) for (let j = 0; j < 16; j++) e[i * 16 + j] = 0; }
+    this.shown[id] = 0;
   }
-  private limbIK(part1: Part, part2: Part, i: number, a: THREE.Vector3, c: THREE.Vector3, l1: number, l2: number, hint: THREE.Vector3, front: THREE.Vector3): void {
+  private limbIK(part1: Bone, part2: Bone, i: number, a: THREE.Vector3, c: THREE.Vector3, l1: number, l2: number, hint: THREE.Vector3, front: THREE.Vector3): void {
     const d = this.v[20]!.subVectors(c, a), mid = this.v[21]!, h = this.v[22]!; let len = d.length();
     const max = (l1 + l2) * 0.999; if (len > max) len = max; if (len < 0.08) len = 0.08; d.normalize();
     const x = (l1 * l1 - l2 * l2 + len * len) / (2 * len), y = Math.sqrt(Math.max(0, l1 * l1 - x * x));
@@ -233,8 +230,8 @@ export class Athletes {
     const end = this.v[20]!.multiplyScalar(len).add(a); this.place(part2, i, mid, this.v[23]!.subVectors(end, mid), front);
   }
 
-  update(race: Race, alpha: number, dt: number, time: number, cam: THREE.Vector3): void {
-    const c = race.course, p = this.p, t = this.tgt;
+  update(race: Race, alpha: number, dt: number, time: number, cam: THREE.Vector3, dir: THREE.Vector3, zoom = 1): void {
+    const c = race.course, p = this.p, t = this.tgt; this.packed = 0;
     for (const a of race.athletes) {
       const s = this.slots[a.id]!;
       const early = a.phase === 'wait' && a.startT - race.t > 30;
@@ -243,7 +240,7 @@ export class Athletes {
       else if (a.phase === 'wait') { const left = a.startT - race.t, k = smooth(5.5, 3.5, left), q = Math.max(0, Math.floor((left - 0.01) / T.race.interval)); c.point(lerp(-3.2 - q * 2.8, 0, k), lerp(5.2, 0, k), p); /* queue at the side, step up last */ }
       else c.point(lerp(a.prevS, a.s, alpha), lerp(a.prevD, a.d, alpha), p);
       s.x = p.x; s.y = p.y; s.z = p.z;
-      const far = Math.hypot(p.x - cam.x, p.z - cam.z) > 210; if (far && !a.isPlayer) { this.hide(a.id); continue; }
+      const ox = p.x - cam.x, oz = p.z - cam.z, far = Math.hypot(ox, oz) > 210 || ox * dir.x + oz * dir.z < -14; if (far && !a.isPlayer) { this.hide(a.id); continue; }
 
       const shooting = a.phase === 'setup' || a.phase === 'shoot' || a.phase === 'pack';
       const down = a.phase === 'shoot' || (a.phase === 'setup' && a.phaseT > 1.1) || (a.phase === 'pack' && a.phaseT < 1.1);
@@ -252,7 +249,7 @@ export class Athletes {
       let mode: string;
       if (a.crashT > 0) { mode = 'crash'; this.crashed(t, a); }
       else if (down) { mode = 'shoot'; if (a.shoot.standing) this.standing(t); else this.prone(t); }
-      else if (shooting) { mode = 'ready'; this.idle(t); t[RIF] = 0.5; t[PITCH] = 0.4; }
+      else if (shooting) { mode = 'ready'; this.idle(t); this.groundPoles(t, 0.75); t[RIF] = 0.5; t[PITCH] = 0.4; }
       else if (a.phase === 'finished') { mode = 'finish'; this.finish(t, a, s.cheer, time); }
       else if (a.phase === 'wait') { mode = 'wait'; this.idle(t); t[PITCH] = 0.3; }
       else if (a.tucking) { mode = 'tuck'; this.tuck(t, a, lean); }
@@ -275,44 +272,48 @@ export class Athletes {
       if (shooting && !a.shoot.standing) O.y += 0.04 * s.turn;
       this.draw(a, s, q);
     }
-    for (const k of PARTS) this.meshes[k].instanceMatrix.needsUpdate = true;
+    for (const k of PARTS) { const m = this.meshes[k]; m.count = this.packed * (k === 'rifle' ? 1 : 2); m.visible = m.count > 0; m.instanceMatrix.needsUpdate = true; } this.sort(race, cam, zoom);
   }
 
   private draw(a: Athlete, s: Slot, q: Pose): void {
     if (a.isPlayer && this.hidePlayer) return;
-    const { R, U, F, v } = this, id = a.id, two = id * 2;
+    this.shown[a.id] = 1;
+    const { R, U, F, v } = this, id = a.id, two = id * 2, at = this.pack(id), gear = at * 2;
     const pel = this.world(v[0]!, q, PEL);
     // Torso axes from pitch, roll and yaw.
     const cp = Math.cos(q[PITCH]!), sp = Math.sin(q[PITCH]!), up = v[1]!, fr = v[2]!, rt = v[3]!;
     up.copy(U).multiplyScalar(cp).addScaledVector(F, sp).addScaledVector(R, Math.sin(q[ROLL]!)).normalize();
     fr.copy(F).multiplyScalar(cp).addScaledVector(U, -sp); fr.addScaledVector(up, -fr.dot(up)).normalize(); rt.crossVectors(fr, up);
     const cyw = Math.cos(q[YAW]!), syw = Math.sin(q[YAW]!); fr.multiplyScalar(cyw).addScaledVector(rt, syw).normalize(); rt.crossVectors(fr, up).normalize();
-    this.place('torso', id, pel, up, fr); this.place('bib', id, pel, up, fr);
+    this.place('torso', id, pel, up, fr); this.place('pelvis', id, pel, v[4]!.copy(up).multiplyScalar(0.45).addScaledVector(U, 0.55), fr);
     // Head keeps looking where the athlete goes.
     const neck = v[4]!.copy(pel).addScaledVector(up, 0.53), hu = v[5]!.copy(U).multiplyScalar(0.75).addScaledVector(up, 0.5).normalize();
     const hf = v[6]!.copy(F).addScaledVector(U, -Math.sin(q[HEADP]!));
     if (q[RIF]! > 1.5) hu.copy(U).addScaledVector(R, 0.12); else if (q[KNEE]! > 0.5) hu.copy(U).multiplyScalar(0.92).addScaledVector(F, 0.35);
     this.place('head', id, neck, hu, hf);
+    // Rifle: on the back, or in the shoulder pointing at the targets.
+    const inHand = clamp(q[RIF]!, 0, 1), { gun, aim, top } = this, stand = q[RIF]! > 1.2, held = v[8]!.copy(neck).addScaledVector(F, stand ? 0.25 : 0.24).addScaledVector(U, stand ? 0.07 : 0.09).addScaledVector(R, stand ? 0.05 : 0.055).addScaledVector(F, -0.05 * s.kick);
+    // On its way between the two it swings around the right side of the body, never through it.
+    const swing = Math.sin(Math.PI * inHand);
+    gun.copy(pel).addScaledVector(up, 0.12).addScaledVector(fr, -0.17).addScaledVector(rt, 0.03).lerp(held, inHand).addScaledVector(rt, 0.12 * swing).addScaledVector(F, 0.16 * swing).addScaledVector(U, -0.12 * swing);
+    aim.copy(up).addScaledVector(rt, 0.12).lerp(v[10]!.copy(F).addScaledVector(U, 0.05 * s.kick), inHand).normalize();
+    top.copy(fr).multiplyScalar(-1).lerp(U, inHand).normalize(); v[12]!.crossVectors(aim, top).normalize(); top.crossVectors(v[12]!, aim); this.place('rifle', at, gun, top, aim);
+    // While it is being taken off or put back, both hands hold it.
+    const hold = smooth(0.12, 0.4, inHand) * (1 - smooth(0.75, 0.98, inHand));
     // Legs and skis.
     for (let i = 0; i < 2; i++) {
       const sgn = i ? 1 : -1, fi = i ? FR : FL, foot = this.world(v[7]!, q, fi), yaw = q[fi + 3]!, edge = q[fi + 4]!;
       const dir = v[8]!.copy(F).multiplyScalar(Math.cos(yaw)).addScaledVector(R, Math.sin(yaw)), nrm = v[9]!.copy(U).addScaledVector(R, Math.sin(edge)).normalize();
-      this.place('ski', two + i, foot, nrm, dir); this.place('boot', two + i, v[10]!.copy(foot).addScaledVector(nrm, 0.02), nrm, dir);
+      this.place('ski', gear + i, foot, nrm, dir); this.place('boot', gear + i, v[10]!.copy(foot).addScaledVector(nrm, 0.02), nrm, dir);
       const ankle = v[11]!.copy(foot).addScaledVector(nrm, ANKLE + 0.03), hip = v[12]!.copy(pel).addScaledVector(rt, sgn * 0.095).addScaledVector(up, -0.03);
       const hint = v[13]!.copy(F).addScaledVector(R, sgn * 0.25 + Math.sin(yaw) * 0.5); if (q[KNEE]! > 0.5) hint.copy(R).multiplyScalar(sgn).addScaledVector(U, -0.3);
       this.limbIK('thigh', 'shin', two + i, hip, ankle, THIGH, SHIN, hint, v[14]!.copy(fr));
       // Arms and poles.
-      const hand = this.world(v[15]!, q, i ? HR : HL), sh = v[16]!.copy(pel).addScaledVector(up, 0.445).addScaledVector(rt, sgn * 0.19);
+      const hand = this.world(v[15]!, q, i ? HR : HL).lerp(v[17]!.copy(gun).addScaledVector(aim, i ? -0.03 : 0.27).addScaledVector(top, -0.07), hold), sh = v[16]!.copy(pel).addScaledVector(up, 0.43).addScaledVector(rt, sgn * 0.17);
       const eh = v[17]!.copy(R).multiplyScalar(sgn * 0.7).addScaledVector(F, -0.5).addScaledVector(U, -0.5); if (q[RIF]! > 0.9) eh.set(0, -1, 0).addScaledVector(R, sgn * 0.45);
       this.limbIK('upper', 'fore', two + i, sh, hand, UPPER, FORE, eh, v[14]!.copy(F).addScaledVector(U, 0.3));
       const grip = this.world(v[18]!, q, i ? GR : GL), tip = this.world(v[19]!, q, i ? TR : TL); if (i) s.tipR.copy(tip); else s.tipL.copy(tip);
-      this.place('pole', two + i, grip, tip.sub(grip), v[14]!.copy(U).addScaledVector(F, 0.7));
+      this.place('pole', gear + i, grip, tip.sub(grip), v[14]!.copy(U).addScaledVector(F, 0.7));
     }
-    // Rifle: on the back, or in the shoulder pointing at the targets.
-    const inHand = clamp(q[RIF]!, 0, 1), back = v[7]!.copy(pel).addScaledVector(up, 0.12).addScaledVector(fr, -0.17).addScaledVector(rt, 0.03);
-    const stand = q[RIF]! > 1.2, held = v[8]!.copy(neck).addScaledVector(F, stand ? 0.25 : 0.24).addScaledVector(U, stand ? 0.07 : 0.09).addScaledVector(R, stand ? 0.05 : 0.055).addScaledVector(F, -0.05 * s.kick);
-    back.lerp(held, inHand); const dir = v[9]!.copy(up).addScaledVector(rt, 0.12).lerp(v[10]!.copy(F).addScaledVector(U, 0.05 * s.kick), inHand).normalize();
-    const e = v[11]!.copy(fr).multiplyScalar(-1).lerp(U, inHand).normalize(); v[12]!.crossVectors(dir, e).normalize(); e.crossVectors(v[12]!, dir);
-    this.place('rifle', id, back, e, dir);
   }
 }

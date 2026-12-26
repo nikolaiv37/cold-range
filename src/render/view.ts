@@ -30,6 +30,10 @@ export class View {
   readonly world: World; readonly athletes = new Athletes(); readonly effects: Effects;
   mode: CameraMode = 'chase'; quality: Quality = 'medium'; scope = 0; shake = 0; resolution = 1; frameMs = 16.7;
   reducedShake = false;
+  private face = new THREE.Vector3();
+  private facing(cam: THREE.Camera): THREE.Vector3 { cam.getWorldDirection(this.face); this.face.y = 0; return this.face.normalize(); }
+  /** development: look at the player from [angle, distance, height, aim height, field of view] */
+  inspect: [number, number, number, number, number] | null = null;
   /** 0 to 1: the world holds its breath before the fifth shot */
   hush = 0; /** 0 to 1: colour lost after a miss */ dull = 0; /** 0 to 1: warm light after clean shooting */ glow = 0;
   private lastPos = new THREE.Vector3(); private vel = new THREE.Vector3(); private kickFov = 0; private slipT = 0;
@@ -41,8 +45,10 @@ export class View {
   constructor(canvas: HTMLCanvasElement, course: Course) {
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
     const r = this.renderer; r.toneMapping = THREE.ACESFilmicToneMapping; r.toneMappingExposure = LOOK.exposure; r.shadowMap.enabled = true; r.shadowMap.type = THREE.PCFShadowMap; r.info.autoReset = false;
-    this.world = new World(this.scene, course); this.effects = new Effects(QUALITY.medium.flakes);
+    this.world = new World(this.scene, course, r); this.effects = new Effects(QUALITY.medium.flakes);
     this.scene.add(this.athletes.group, this.effects.group);
+    // The sky lights the scene: every surface picks up blue from above and warm light near the sun.
+    const pm = new THREE.PMREMGenerator(r), es = new THREE.Scene(); es.add(this.world.skyMesh.clone()); this.scene.environment = pm.fromScene(es, 0.02, 0.1, 100).texture; this.scene.environmentIntensity = LOOK.envIntensity; pm.dispose();
     this.athletes.onPush = (a, x, y, z, fx, fz, side) => { const near = Math.hypot(x - this.pos.x, z - this.pos.z) < 45; this.effects.push(a, x, y, z, fx, fz, side, course.at(course.slope, a.s) * (a.phase === 'penalty' ? 0 : 1), near); };
     this.setQuality('medium');
   }
@@ -125,9 +131,10 @@ export class View {
   update(dt: number, alpha: number, menu: boolean, ms: number, paused = false, replay: Race | null = null): void {
     const t0 = replay ?? this.race; this.adapt(ms); this.resize(); if (!t0) return; const race = t0, a = race.player;
     this.time += dt;
-    if (replay) this.lineCamera(race); else if (menu) this.menuCamera(dt); else this.raceCamera(race, alpha, dt);
+    if (this.inspect && a) { const [o, l, h, t, f] = this.inspect, q = this.athletes.position(a.id, this.hp); race.course.point(a.s, a.d, this.p); const b = Math.atan2(this.p.tz, this.p.tx) + o; this.pos.set(q.x + Math.cos(b) * l, q.y + h, q.z + Math.sin(b) * l); this.look.set(q.x, q.y + t, q.z); this.fov = f; } else if (replay) this.lineCamera(race); else if (menu) this.menuCamera(dt); else this.raceCamera(race, alpha, dt);
     const wantScope = !menu && a && (a.phase === 'shoot' || (a.phase === 'setup' && a.phaseT > T.shoot.setup[a.shoot.standing ? 1 : 0] - T.shoot.sightLead - 0.25)) ? 1 : 0;
     this.scope = clamp(this.scope + Math.sign(wantScope - this.scope) * dt * 1.9, 0, 1);
+    if (this.inspect) this.scope = 0;
     const cam = this.camera; cam.position.copy(this.pos); cam.up.set(0, 1, 0); let fov = this.fov; this.focus.copy(this.look).lerp(this.pos, 0.45);
     if (this.scope > 0 && a) {
       const st = a.shoot, k = smooth(0, 1, this.scope), x = this.world.laneX[Math.max(0, st.lane)]!, sh = 1;
@@ -147,10 +154,10 @@ export class View {
     this.shake = Math.max(0, this.shake - dt * 2.4);
     cam.fov = fov; cam.updateProjectionMatrix(); cam.updateMatrixWorld();
     this.athletes.hidePlayer = this.scope > 0.5; this.world.showZone(a && this.scope > 0.5 && !a.shoot.standing ? a.shoot.lane : -1);
-    this.athletes.update(race, alpha, dt, this.time, cam.position);
+    this.athletes.update(race, alpha, dt, this.time, cam.position, this.facing(cam), this.scope > 0.3 ? 1 : Math.max(0.3, Math.tan((cam.fov * Math.PI) / 360) / 0.55));
     if (!paused) this.particles(race, dt, cam.position);
     this.world.wind.value += (race.wind - this.world.wind.value) * Math.min(1, dt * 4);
-    this.world.update(dt, this.focus, cam.position, this.scope > 0.8);
+    this.world.update(dt, this.focus, cam.position, this.face, this.scope > 0.8);
     // The fifth shot: the crowd stands still.
     const wantHush = !menu && !replay && a && a.phase === 'shoot' && a.shoot.shots === 4 && a.shoot.bolt < 0.5 ? 1 : 0; this.hush += (wantHush - this.hush) * Math.min(1, dt * (wantHush ? T.feel.hushIn : 9)); if (this.hush > 0.05) this.world.cheer.value = lerp(this.world.cheer.value, -0.24, this.hush);
     this.dull = Math.max(0, this.dull - dt * T.feel.missFade); this.glow = Math.max(0, this.glow - dt * T.feel.cleanFade);

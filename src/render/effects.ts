@@ -14,7 +14,7 @@ export class Effects {
   constructor(flakes: number) {
     const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(this.pos, 3).setUsage(THREE.DynamicDrawUsage)); g.setAttribute('d', new THREE.BufferAttribute(this.data, 4).setUsage(THREE.DynamicDrawUsage));
     this.ptMat = new THREE.ShaderMaterial({ transparent: true, depthWrite: false, uniforms: { h: { value: 900 } },
-      vertexShader: 'attribute vec4 d; varying float a; varying float c; uniform float h; void main(){ a=d.y; c=d.z; vec4 p=modelViewMatrix*vec4(position,1.); gl_Position=projectionMatrix*p; gl_PointSize=a<=0.?0.:min(160.,d.x*h*projectionMatrix[1][1]*.5/-p.z); }',
+      vertexShader: 'attribute vec4 d; varying float a; varying float c; uniform float h; void main(){ c=d.z; vec4 p=modelViewMatrix*vec4(position,1.); a=d.y*smoothstep(.8,mix(1.6,5.5,step(.5,d.z)),-p.z); gl_Position=projectionMatrix*p; gl_PointSize=a<=0.?0.:min(160.,d.x*h*projectionMatrix[1][1]*.5/-p.z); }',
       fragmentShader: 'varying float a; varying float c; void main(){ float r=length(gl_PointCoord-.5)*2.; float s=smoothstep(1.,.1,r); gl_FragColor=vec4(mix(vec3(.93,.96,1.),vec3(1.,.93,.84),c),a*s);\n#include <tonemapping_fragment>\n#include <colorspace_fragment>\n}' });
     this.pts = new THREE.Points(g, this.ptMat); this.pts.frustumCulled = false; this.pts.renderOrder = 5;
     const sg = new THREE.BufferGeometry(), sp = new Float32Array(3000 * 3); for (let i = 0; i < sp.length; i++) sp[i] = Math.abs(Math.sin(i * 91.7) * 43758.5) % 1; sg.setAttribute('position', new THREE.BufferAttribute(sp, 3)); sg.setDrawRange(0, flakes);

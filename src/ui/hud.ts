@@ -34,7 +34,7 @@ export class Hud {
 
   constructor(parent: HTMLElement, private save: () => Save) {
     this.root.innerHTML = `
-      <div class="scope" data-k="scope"><div class="tube" data-k="tube"></div><div class="ring"></div><div class="flash" data-k="flash"></div></div>
+      <div class="scope" data-k="scope"><div class="tube" data-k="tube"></div><div class="globe"></div><div class="ring"></div><div class="flash" data-k="flash"></div></div>
       <div class="plate rank" data-k="rankbox"><div class="pos num" data-k="pos"></div><div class="who"><b><img data-k="flag" alt=""><span data-k="name" style="color:inherit;font-size:inherit"></span></b><span class="num" data-k="gap"></span></div><div class="clock num" data-k="clock"></div></div>
       <div class="plate stages" data-k="stages"><div>Prone ${'<i class="dot"></i>'.repeat(5)}</div><div>Standing ${'<i class="dot"></i>'.repeat(5)}</div></div>
       <div class="plate split off num" data-k="split"></div>

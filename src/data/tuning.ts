@@ -205,7 +205,7 @@ export const T = {
     roll: 0.006, // lean into corners per m/s² of sideways force
     rollMax: 0.085, // rad of lean at most
     follow: 11, // 1/s how tightly the chase camera swings behind the skier
-    blur: 0.055, // strength of the speed blur at the picture edge
+    blur: 0.042, // strength of the speed blur at the picture edge
     streak: 0.03, // s of travel shown as a streak by each snowflake
     sideOut: 6.8, // m between the skier and the side camera
     sideUp: 1.45, // m height of the side camera

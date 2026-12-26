@@ -6,7 +6,9 @@ import { clamp, lerp, smooth } from '../sim/math';
 import { Rng } from '../sim/rng';
 import { flagAtlas } from './flags';
 import { box, fbm, instancedColors, merge, noise, paint, partMaterial } from './geo';
+import { spectatorGeometry } from './body';
 import { LOOK, QUALITY, type Quality } from './look';
+import { treeKit } from './trees';
 
 export const VENUE = 'FROSTVALE';
 const SPONSORS: [string, string, string][] = [
@@ -14,6 +16,7 @@ const SPONSORS: [string, string, string][] = [
   ['ISBREKK', '#0f7fd0', '#ffffff'], ['VINTERRO', '#ffc52e', '#10233f'], ['STILLSKOG', '#e8eef6', '#c8202f'], ['COLD RANGE', '#c8202f', '#ffffff'],
 ];
 export const TARGET_Y = 0.95;
+const CROWD_NEAR = 44; // most spectators drawn in full detail at once
 const NOISE_GLSL = `
 float h21(vec2 p){ p=fract(p*vec2(123.34,456.21)); p+=dot(p,p+45.32); return fract(p.x*p.y); }
 float vn(vec2 p){ vec2 i=floor(p),f=fract(p); f=f*f*(3.-2.*f); return mix(mix(h21(i),h21(i+vec2(1,0)),f.x),mix(h21(i+vec2(0,1)),h21(i+vec2(1,1)),f.x),f.y); }`;
@@ -24,14 +27,15 @@ export class World {
   readonly cheer = { value: 0 };
   readonly wind = { value: 0 };
   readonly sun: THREE.DirectionalLight;
-  private cells: { x: number; z: number; near: THREE.InstancedMesh; far: THREE.InstancedMesh }[] = [];
+  private cells: { x: number; z: number; near: THREE.InstancedMesh; trunk: THREE.InstancedMesh; far: THREE.InstancedMesh }[] = [];
+  skyMesh!: THREE.Mesh; private closeMesh!: THREE.InstancedMesh; private closeA!: THREE.InstancedBufferAttribute; private closeB!: THREE.InstancedBufferAttribute; private crowdBase!: Float32Array; private crowdCol!: Float32Array; private crowdShare = 1; private lodDir = new THREE.Vector3(); private lodAt = new THREE.Vector3(); private lodT = 0;
   private treeNear = 110; private holes!: THREE.InstancedMesh;
   private crowdMesh!: THREE.InstancedMesh; private crowdTotal = 0;
   private zone!: THREE.InstancedMesh; private covers!: THREE.InstancedMesh; private coverAngle!: Float32Array; private coverGoal!: Float32Array;
   private m4 = new THREE.Matrix4(); private p: CoursePoint = { x: 0, y: 0, z: 0, tx: 1, tz: 0, slope: 0 };
   readonly laneX: number[] = [];
 
-  constructor(scene: THREE.Scene, private course: Course) {
+  constructor(scene: THREE.Scene, private course: Course, private renderer: THREE.WebGLRenderer) {
     scene.fog = new THREE.FogExp2(LOOK.fog, LOOK.fogDensity);
     this.sun = new THREE.DirectionalLight(LOOK.sunColor, LOOK.sunIntensity);
     this.sun.castShadow = true;
@@ -86,7 +90,7 @@ export class World {
         #include <colorspace_fragment>
         }`,
     });
-    const s = new THREE.Mesh(new THREE.SphereGeometry(10, 48, 24), m); s.frustumCulled = false; s.renderOrder = -10; this.group.add(s);
+    const s = new THREE.Mesh(new THREE.SphereGeometry(10, 48, 24), m); s.frustumCulled = false; s.renderOrder = -10; this.group.add(s); this.skyMesh = s;
   }
 
   /** Snow shared by terrain and track: drifts, sparkle, blue shade and groomed grooves. */
@@ -99,7 +103,8 @@ export class World {
       s.fragmentShader = s.fragmentShader.replace('#include <common>', `#include <common>\nvarying vec3 vWp; uniform vec3 uSun; ${track ? 'varying float vAc; varying vec2 vSide;' : ''} ${NOISE_GLSL}`)
         .replace('#include <normal_fragment_maps>', `
           float camD=length(vViewPosition); vec2 wp=vWp.xz; vec3 bump=vec3(0.);
-          ${track ? `float g=1.-smoothstep(14.,46.,camD); float rough=.35+.65*vn(wp*vec2(.35,.35)); bump.xz+=vSide*cos(vAc*34.)*.2*g*rough;` : ''}
+          ${track ? `vec2 al=vec2(-vSide.y,vSide.x); float along=dot(wp,al); float fine=1.-smoothstep(5.,17.,camD), worn=smoothstep(.35,.7,vn(vec2(vAc*.9,along*.13))*.6+vn(wp*1.7)*.4); fine*=1.-smoothstep(.7,2.,length(vec2(dFdx(vAc),dFdy(vAc)))*125.); bump.xz+=vSide*cos(vAc*125.)*.22*fine*(1.-worn*.8);
+            { vec2 q=vec2(vAc*5.,along*.35); float e=.3; float n0=vn(q); bump.xz+=vSide*(n0-vn(q+vec2(e,0.)))*.22; q=vec2(vAc*13.,along*.9+vAc*sign(vAc)*2.); n0=vn(q); bump.xz+=vSide*(n0-vn(q+vec2(e,0.)))*.2*worn*(1.-smoothstep(12.,40.,camD)); }` : ''}
           { vec2 q=wp*${track ? '2.6' : '.9'}; float e=.2; float n0=vn(q); bump.x+=(n0-vn(q+vec2(e,0.)))*${track ? '.12' : '.8'}; bump.z+=(n0-vn(q+vec2(0.,e)))*${track ? '.12' : '.8'}; }
           { float f=1.-smoothstep(6.,30.,camD); vec2 q=wp*9.; float e=.25; float n0=vn(q); bump.x+=(n0-vn(q+vec2(e,0.)))*.16*f; bump.z+=(n0-vn(q+vec2(0.,e)))*.16*f; }
           normal=normalize(normal+(viewMatrix*vec4(bump,0.)).xyz);`)
@@ -124,7 +129,13 @@ export class World {
       const v = 0.94 + 0.06 * noise(p.getX(i) * 0.05, p.getZ(i) * 0.05); col[i * 3] = v * 0.985; col[i * 3 + 1] = v * 0.995; col[i * 3 + 2] = v;
     }
     g.setAttribute('color', new THREE.BufferAttribute(col, 3)); g.computeVertexNormals();
-    const m = new THREE.Mesh(g, this.snow(false)); m.receiveShadow = true; this.group.add(m);
+    // Cut into tiles that share their points, so that ground behind the camera is not drawn.
+    const all = g.index!.array, tiles = 5, step = seg / tiles, mat = this.snow(false);
+    for (let tz = 0; tz < tiles; tz++) for (let tx = 0; tx < tiles; tx++) {
+      const idx: number[] = [], box = new THREE.Box3(), v = new THREE.Vector3(); for (let z = tz * step; z < (tz + 1) * step; z++) for (let x = tx * step; x < (tx + 1) * step; x++) for (let k = 0; k < 6; k++) { const i = all[(z * seg + x) * 6 + k]!; idx.push(i); box.expandByPoint(v.fromBufferAttribute(p, i)); }
+      const part = new THREE.BufferGeometry(); for (const [k, a] of Object.entries(g.attributes)) part.setAttribute(k, a); part.setIndex(idx); part.boundingBox = box; part.boundingSphere = box.getBoundingSphere(new THREE.Sphere());
+      const m = new THREE.Mesh(part, mat); m.receiveShadow = true; this.group.add(m);
+    }
   }
 
   private ribbon(n: number, closed: boolean, at: (i: number) => { p: CoursePoint; half: number; bank: number }): THREE.BufferGeometry {
@@ -159,7 +170,7 @@ export class World {
   private mountains(): void {
     // Light and haze are baked into the colours, so distant ranges cost one cheap draw call.
     const A = 300, R = 40, pos: number[] = [], col: number[] = [], idx: number[] = [], sun = new THREE.Vector3(...LOOK.sunDir).normalize();
-    const lit = new THREE.Color('#fff3e4'), shade = new THREE.Color('#7ea3dc'), rockL = new THREE.Color('#a39a9b'), rockS = new THREE.Color('#5474a8'), haze = new THREE.Color(LOOK.fog), c = new THREE.Color(), k = new THREE.Color(), n = new THREE.Vector3();
+    const haze = new THREE.Color(LOOK.fog), n = new THREE.Vector3(), rl: number[] = [];
     const H = (x: number, z: number): number => {
       const r = Math.hypot(x + 30, z - 40), e = smooth(390, 1700, r); let s = 0, a = 1, f = 0.00125, px = x + 900, pz = z - 300;
       for (let i = 0; i < 6; i++) { const v = 1 - Math.abs(noise(px * f, pz * f) * 2 - 1); s += a * v * v; f *= 2.17; a *= 0.45; const t = px; px = px * 0.8 - pz * 0.6 + 311; pz = t * 0.6 + pz * 0.8 + 97; }
@@ -169,45 +180,25 @@ export class World {
       const t = (i / A) * Math.PI * 2, r = 385 + 2100 * Math.pow(j / R, 1.35), x = -30 + Math.cos(t) * r, z = 40 + Math.sin(t) * r, h = H(x, z), e = 9;
       pos.push(x, h, z); n.set(H(x - e, z) - H(x + e, z), 2 * e, H(x, z - e) - H(x, z + e)).normalize();
       const light = smooth(-0.05, 0.6, n.dot(sun)), rock = smooth(0.8, 0.62, n.y + (noise(x * 0.03, z * 0.03) - 0.5) * 0.22);
-      c.copy(shade).lerp(lit, light); k.copy(rockS).lerp(rockL, light); c.lerp(k, rock * 0.8);
-      c.lerp(haze, clamp(0.12 + smooth(300, 2400, r) * 0.5 + (1 - smooth(10, 170, h)) * 0.4, 0, 0.94)); col.push(c.r, c.g, c.b);
+      col.push(1, 1, 1); rl.push(rock, light, clamp(0.1 + smooth(300, 2400, r) * 0.46 + (1 - smooth(10, 170, h)) * 0.36, 0, 0.92));
     }
     for (let j = 0; j < R; j++) for (let i = 0; i < A; i++) { const a = j * (A + 1) + i, b = a + A + 1; idx.push(a, a + 1, b, b, a + 1, b + 1); }
     const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3)); g.setIndex(idx);
-    this.group.add(new THREE.Mesh(g, new THREE.MeshBasicMaterial({ vertexColors: true, fog: false, side: THREE.DoubleSide })));
-  }
-
-  private treeGeometry(detail: boolean): THREE.BufferGeometry {
-    const layers = detail ? 7 : 4, seg = detail ? 8 : 5, pos: number[] = [], col: number[] = [], nor: number[] = [];
-    const deep = new THREE.Color(detail ? '#0f3a2c' : '#1c5241'), green = new THREE.Color('#2f7259'), snow = new THREE.Color(detail ? '#e9f1f8' : '#d5e4e6');
-    const tri = (a: number[], b: number[], c: number[], ca: THREE.Color, cb: THREE.Color, cc: THREE.Color): void => {
-      pos.push(...a, ...b, ...c); for (const k of [ca, cb, cc]) col.push(k.r, k.g, k.b);
-      // Rounded normals keep the crown soft instead of faceted.
-      for (const q of [a, b, c]) { const l = Math.hypot(q[0]!, 0.35, q[2]!) || 1; nor.push(q[0]! / l * 0.8, 0.62, q[2]! / l * 0.8); }
+    const mm = new THREE.MeshBasicMaterial({ vertexColors: true, fog: false, side: THREE.DoubleSide });
+    // Cliffs, gullies and snow fields come from noise in the shader, so the distant mesh can stay small.
+    mm.onBeforeCompile = (s) => {
+      s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nattribute vec3 rl; varying vec3 vRl,vMw;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvRl=rl; vMw=position;');
+      s.fragmentShader = s.fragmentShader.replace('#include <common>', `#include <common>\nvarying vec3 vRl,vMw; ${NOISE_GLSL}\nfloat f3(vec2 p){ return vn(p)*.5+vn(p*2.1+7.)*.27+vn(p*4.3+3.)*.15+vn(p*9.1)*.08; }`)
+        .replace('#include <color_fragment>', `#include <color_fragment>
+          { vec2 q=vec2(vMw.x+vMw.z*.35,vMw.z-vMw.x*.35)*.017; float strata=f3(vec2(q.x*2.2+q.y,vMw.y*.05+q.y*1.5)), gully=f3(vec2(q.x*3.4-q.y*2.,vMw.y*.012));
+            float rock=smoothstep(.42,.6,vRl.x*.62+(strata-.5)*.95+(gully-.5)*.55+.12); float li=clamp(vRl.y+(gully-.5)*.75+(strata-.5)*.25,0.,1.);
+            vec3 sn=mix(vec3(.21,.37,.71),vec3(1.,.90,.77),li), rk=mix(vec3(.055,.095,.20),vec3(.34,.28,.26),li)*(.65+strata*.7); vec3 cc=mix(sn,rk,rock); diffuseColor.rgb=mix(cc,vec3(${haze.r.toFixed(4)},${haze.g.toFixed(4)},${haze.b.toFixed(4)}),vRl.z); }`);
     };
-    for (let k = 0; k < layers; k++) {
-      const t = k / layers, y0 = 0.1 + t * 0.78, R = 0.21 * Math.pow(1 - t, 0.85) + 0.018, H = (detail ? 0.27 : 0.42) * (1 - t * 0.45);
-      const top = [0, Math.min(1, y0 + H), 0], ring: number[][] = [], mid: number[][] = [];
-      for (let i = 0; i < seg; i++) {
-        const a = (i / seg) * Math.PI * 2 + k * 0.7, j = 1 + (noise(i * 3.1 + k * 7, k * 1.7) - 0.5) * 0.5;
-        ring.push([Math.cos(a) * R * j, y0 - 0.03 * j, Math.sin(a) * R * j]);
-        const a2 = a + Math.PI / seg; mid.push([Math.cos(a2) * R * 0.6, y0 + H * 0.27, Math.sin(a2) * R * 0.6]);
-      }
-      for (let i = 0; i < seg; i++) {
-        const n = (i + 1) % seg;
-        if (detail) {
-          tri(top, mid[n]!, mid[i]!, green, snow, snow); tri(mid[i]!, ring[n]!, ring[i]!, snow, deep, green); tri(mid[i]!, mid[n]!, ring[n]!, snow, snow, green);
-        } else tri(top, ring[n]!, ring[i]!, snow, deep, green);
-      }
-    }
-    const g = new THREE.BufferGeometry();
-    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3)); g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
-    const trunk = paint(new THREE.CylinderGeometry(0.012, 0.018, 0.16, 5).translate(0, 0.06, 0), '#3b2c24'); trunk.deleteAttribute('part');
-    return merge([g, trunk]);
+    g.setAttribute('rl', new THREE.Float32BufferAttribute(rl, 3)); this.group.add(new THREE.Mesh(g, mm));
   }
 
   private forest(): void {
-    const rng = new Rng(77), cell = 96, map = new Map<string, number[][]>();
+    const rng = new Rng(77), cell = 48, map = new Map<string, number[][]>();
     for (let x = -400; x < 340; x += 6.2) for (let z = -330; z < 410; z += 6.2) {
       const px = x + rng.range(-2.8, 2.8), pz = z + rng.range(-2.8, 2.8), keep = rng.next();
       const far = Math.hypot(px + 30, pz - 40);
@@ -222,19 +213,18 @@ export class World {
       if (!map.has(k)) map.set(k, []);
       map.get(k)!.push([px, g.h - 0.25, pz, h, rng.range(0, 6.28), rng.range(0.85, 1.2), rng.range(0.78, 1.08)]);
     }
-    const near = this.treeGeometry(true), farG = this.treeGeometry(false);
-    const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, side: THREE.DoubleSide });
+    const kit = treeKit(this.renderer, { time: this.time, wind: this.wind }); let which = 0;
     const q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0), v = new THREE.Vector3(), s = new THREE.Vector3(), c = new THREE.Color();
     for (const list of map.values()) {
-      const a = new THREE.InstancedMesh(near, mat, list.length), b = new THREE.InstancedMesh(farG, mat, list.length);
+      const n = list.length, a = new THREE.InstancedMesh(kit.near[which++ % 3]!, kit.nearMat, n), w = new THREE.InstancedMesh(kit.trunk, kit.trunkMat, n), b = new THREE.InstancedMesh(kit.far, kit.farMat, n);
       let mx = 0, mz = 0;
       list.forEach((t, i) => {
         mx += t[0]!; mz += t[2]!;
         this.m4.compose(v.set(t[0]!, t[1]!, t[2]!), q.setFromAxisAngle(up, t[4]!), s.set(t[3]! * t[5]!, t[3]!, t[3]! * t[5]!));
-        a.setMatrixAt(i, this.m4); b.setMatrixAt(i, this.m4); c.setRGB(t[6]!, t[6]!, t[6]! * 1.02); a.setColorAt(i, c); b.setColorAt(i, c);
+        for (const m of [a, w, b]) m.setMatrixAt(i, this.m4); c.setRGB(t[6]!, t[6]!, t[6]! * 1.02); a.setColorAt(i, c); b.setColorAt(i, c);
       });
-      a.castShadow = true; a.receiveShadow = true; a.visible = false; a.computeBoundingSphere(); b.computeBoundingSphere();
-      this.group.add(a, b); this.cells.push({ x: mx / list.length, z: mz / list.length, near: a, far: b });
+      a.castShadow = w.castShadow = true; a.receiveShadow = w.receiveShadow = true; a.visible = w.visible = false; for (const m of [a, w, b]) m.computeBoundingSphere();
+      this.group.add(a, w, b); this.cells.push({ x: mx / n, z: mz / n, near: a, trunk: w, far: b });
     }
   }
 
@@ -299,12 +289,38 @@ export class World {
       for (const s of [-0.25, 0.25]) add(0.03, 0.5, 0.03, x + s, 1.35, z0 - 0.24, '#8593a8'); add(0.05, 0.3, 0.05, x + 1.1, 0.14, T.course.matD - 1.64, '#262d38');
     }
     this.group.add(new THREE.Mesh(merge(panels), new THREE.MeshBasicMaterial({ vertexColors: true })));
-    const m = new THREE.Mesh(merge(parts), new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.75 })); m.castShadow = true; m.receiveShadow = true;
+    const m = new THREE.Mesh(merge(parts), this.builtMaterial()); m.castShadow = true; m.receiveShadow = true;
     const sg = new THREE.Mesh(merge(signs), new THREE.MeshStandardMaterial({ map: this.bannerTexture(), roughness: 0.6, side: THREE.FrontSide })); sg.receiveShadow = true;
     this.group.add(m, sg);
   }
 
+  /** Wooden walls get planks and grain, roofs get lumpy snow, everything else gets slight wear. */
+  private builtMaterial(): THREE.MeshStandardMaterial {
+    const m = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.75 });
+    m.onBeforeCompile = (s) => {
+      s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vBw,vBn;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvBw=position; vBn=normal;');
+      s.fragmentShader = s.fragmentShader.replace('#include <common>', `#include <common>\nvarying vec3 vBw,vBn; ${NOISE_GLSL}`).replace('#include <color_fragment>', `#include <color_fragment>
+        { vec3 k=diffuseColor.rgb; float u=abs(vBn.x)>.5?vBw.z:vBw.x; float wood=step(k.b*1.55,k.r)*step(k.r,.45)*step(abs(vBn.y),.5), snow=step(.8,min(k.r,min(k.g,k.b)))*step(.3,vBn.y);
+          float row=vBw.y/.19, id=floor(row), f=fract(row); float grain=vn(vec2(u*1.1+id*17.,vBw.y*46.))*.6+vn(vec2(u*7.+id*5.,vBw.y*90.))*.4; float gap=smoothstep(0.,.09,f)*smoothstep(1.,.93,f);
+          k=mix(k,k*(.62+.5*grain+.22*h21(vec2(id,floor(u/3.1))))*(.35+.65*gap),wood);
+          k=mix(k*(.93+.1*vn(vec2(u*2.,vBw.y*3.))),k*(.94+.08*vn(vBw.xz*2.)),snow); diffuseColor.rgb=k; }`);
+    };
+    return m;
+  }
+
+  /** Painted steel plate with frame, rivets, lead splashes and shaded holes. */
+  private plateTexture(): THREE.CanvasTexture {
+    const e = document.createElement('canvas'), W = (e.width = 2048), H = (e.height = 512), c = e.getContext('2d')!, r = new Rng(4), k = W / 1.72; const bg = c.createLinearGradient(0, 0, 0, H); bg.addColorStop(0, '#dfe4ea'); bg.addColorStop(1, '#c3cad4'); c.fillStyle = bg; c.fillRect(0, 0, W, H);
+    for (let i = 0; i < 900; i++) { c.fillStyle = `rgba(${r.next() < 0.5 ? '90,100,115' : '255,255,255'},${r.range(0.02, 0.09)})`; c.fillRect(r.range(0, W), r.range(0, H), r.range(8, 240), r.range(1, 3)); }
+    for (let i = 0; i < 5; i++) { const x = W / 2 + (i - 2) * (T.shoot.spacing / 1000) * k, y = H / 2, R = (T.shoot.discRadius / 1000) * k; const g = c.createRadialGradient(x, y, R, x, y, R * 1.45); g.addColorStop(0, 'rgba(25,32,44,.75)'); g.addColorStop(0.18, 'rgba(60,70,86,.34)'); g.addColorStop(1, 'rgba(60,70,86,0)'); c.fillStyle = g; c.beginPath(); c.arc(x, y, R * 1.45, 0, 6.3); c.fill(); c.strokeStyle = 'rgba(255,255,255,.8)'; c.lineWidth = 3; c.beginPath(); c.arc(x, y, R * 1.045, 0.3, 2.8); c.stroke();
+      // Old hits: grey lead splashes, most of them close to the hole.
+      for (let q = 0; q < 34; q++) { const a = r.range(0, 6.28), d = R * (1.06 + Math.abs(r.gauss()) * 0.55), px = x + Math.cos(a) * d, py = y + Math.sin(a) * d, z = r.range(3, 10); c.fillStyle = `rgba(74,82,96,${r.range(0.25, 0.7)})`; c.beginPath(); for (let v = 0; v < 9; v++) { const b = (v / 9) * 6.28, m = z * r.range(0.45, 1.25); c.lineTo(px + Math.cos(b) * m, py + Math.sin(b) * m); } c.fill(); c.fillStyle = 'rgba(235,240,246,.7)'; c.beginPath(); c.arc(px, py, z * 0.3, 0, 6.3); c.fill(); } }
+    c.strokeStyle = '#8b96a6'; c.lineWidth = 10; c.strokeRect(5, 5, W - 10, H - 10); for (let i = 0; i < 14; i++) for (const y of [26, H - 26]) { const x = 30 + (i / 13) * (W - 60); c.fillStyle = '#7d8898'; c.beginPath(); c.arc(x, y, 9, 0, 6.3); c.fill(); c.fillStyle = '#eef2f7'; c.beginPath(); c.arc(x - 2, y - 3, 4, 0, 6.3); c.fill(); }
+    const t = new THREE.CanvasTexture(e); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8; return t;
+  }
+
   private range(): void {
+    const plates = new THREE.InstancedMesh(new THREE.PlaneGeometry(1.72, 0.44), new THREE.MeshStandardMaterial({ map: this.plateTexture(), roughness: 0.5, metalness: 0.1 }), T.course.lanes); for (let l = 0; l < T.course.lanes; l++) plates.setMatrixAt(l, this.m4.makeTranslation(this.laneX[l]!, TARGET_Y, T.course.targetD - 0.036)); plates.frustumCulled = false; plates.receiveShadow = true; this.group.add(plates);
     const n = T.course.lanes * 5, disc = new THREE.CircleGeometry(T.shoot.discRadius / 1000, 28), plate = new THREE.CircleGeometry(0.066, 28).translate(0, 0.066, 0);
     const d = new THREE.InstancedMesh(disc, new THREE.MeshBasicMaterial({ color: '#030405', fog: false }), n);
     this.covers = new THREE.InstancedMesh(plate, new THREE.MeshBasicMaterial({ color: '#ffffff', side: THREE.DoubleSide }), n);
@@ -344,11 +360,11 @@ export class World {
 
   private crowd(): void {
     const g = merge([
-      paint(new THREE.CapsuleGeometry(0.21, 0.42, 1, 7).scale(1, 1, 0.75).translate(0, 1.12, 0), '#ffffff', 1),
+      paint(new THREE.CapsuleGeometry(0.21, 0.42, 1, 6).scale(1, 1, 0.75).translate(0, 1.12, 0), '#ffffff', 1),
       paint(new THREE.CylinderGeometry(0.17, 0.13, 0.8, 5, 1, true).translate(0, 0.42, 0), '#28303d'),
       paint(new THREE.SphereGeometry(0.125, 6, 4).translate(0, 1.6, 0.02), '#e2b596'),
       paint(new THREE.SphereGeometry(0.142, 6, 3, 0, 6.3, 0, 1.6).translate(0, 1.64, 0), '#ffffff', 2),
-      paint(new THREE.CylinderGeometry(0.065, 0.05, 0.52, 4, 1).rotateZ(0.5).translate(0.32, 1.32, 0.05), '#ffffff', 1),
+      paint(new THREE.CylinderGeometry(0.065, 0.05, 0.52, 4, 1).rotateZ(0.5).translate(0.32, 1.32, 0.05), '#ffffff', 1.25),
       paint(new THREE.CylinderGeometry(0.065, 0.05, 0.52, 4, 1).rotateZ(-0.35).translate(-0.27, 1.02, 0.08), '#ffffff', 1),
     ]);
     const spots: number[][] = [], rng = new Rng(5), c = this.course, p = this.p;
@@ -361,11 +377,22 @@ export class World {
     // Shuffle so that lower quality thins the crowd evenly.
     for (let i = spots.length - 1; i > 0; i--) { const j = rng.int(i + 1), t = spots[i]!; spots[i] = spots[j]!; spots[j] = t; }
     const n = spots.length, { a, b } = instancedColors(g, n), jackets = ['#c8262f', '#1f5fb8', '#f0b323', '#157a5a', '#e8ecf2', '#2b3140', '#e2632b', '#6c3f94', '#2aa3c7'].map((x) => new THREE.Color(x));
-    const mat = partMaterial({ roughness: 0.85 }, 'float ph=fract(sin(dot(instanceMatrix[3].xz,vec2(12.9,78.2)))*43758.5)*6.28; float e=.25+cheer; transformed.y+=abs(sin(time*(3.2+ph*.25)+ph))*.16*e*step(.02,position.y); transformed.x+=sin(time*2.+ph)*.05*e*position.y;', { time: this.time, cheer: this.cheer });
+    const mat = partMaterial({ roughness: 0.85 }, 'float ph=fract(sin(dot(instanceMatrix[3].xz,vec2(12.9,78.2)))*43758.5)*6.28; float e=.25+cheer; /* two in three keep an arm down until there is something to cheer */ if(fract(part)>.2&&ph>2.1){ float an=2.5*(1.-min(1.,cheer*1.4)),ca=cos(an),sa=sin(an); vec2 q=transformed.yz-vec2(1.33,0.); transformed.yz=vec2(1.33,0.)+vec2(q.x*ca-q.y*sa,q.x*sa+q.y*ca); vec3 nn=vec3(normal.x,normal.y*ca-normal.z*sa,normal.y*sa+normal.z*ca); vNormal=normalize(normalMatrix*(mat3(instanceMatrix)*nn)); } transformed.y+=abs(sin(time*(3.2+ph*.25)+ph))*.16*e*step(.02,position.y); transformed.x+=sin(time*2.+ph)*.05*e*position.y;', { time: this.time, cheer: this.cheer });
     this.crowdMesh = new THREE.InstancedMesh(g, mat, n); this.crowdTotal = n;
     const q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0), v = new THREE.Vector3(), s3 = new THREE.Vector3();
     spots.forEach((s, i) => { const k = rng.range(0.92, 1.08); this.m4.compose(v.set(s[0]!, s[1]!, s[2]!), q.setFromAxisAngle(up, s[3]!), s3.set(k, k, k)); this.crowdMesh.setMatrixAt(i, this.m4); const j = jackets[rng.int(9)]!, h = jackets[rng.int(9)]!; a.setXYZ(i, j.r, j.g, j.b); b.setXYZ(i, h.r, h.g, h.b); });
     this.crowdMesh.frustumCulled = false; this.crowdMesh.receiveShadow = true; this.group.add(this.crowdMesh);
+    const near = spectatorGeometry(paint), nb = instancedColors(near, CROWD_NEAR); this.closeMesh = new THREE.InstancedMesh(near, mat, CROWD_NEAR); this.closeMesh.frustumCulled = false; this.closeMesh.receiveShadow = true; this.closeMesh.count = 0; this.group.add(this.closeMesh); this.closeA = nb.a; this.closeB = nb.b; this.crowdBase = (this.crowdMesh.instanceMatrix.array as Float32Array).slice(); this.crowdCol = new Float32Array(n * 6); for (let i = 0; i < n; i++) this.crowdCol.set([a.getX(i), a.getY(i), a.getZ(i), b.getX(i), b.getY(i), b.getZ(i)], i * 6);
+  }
+  /** Four times a second: the nearest people become detailed, far away sections are left out. */
+  private crowdLod(cam: THREE.Vector3, dir: THREE.Vector3): void {
+    const B = this.crowdBase, M = this.crowdMesh.instanceMatrix.array as Float32Array, a = this.crowdMesh.geometry.getAttribute('iA'), b = this.crowdMesh.geometry.getAttribute('iB'), A = this.crowdCol, total = Math.floor(this.crowdTotal * this.crowdShare); let n = 0, m = 0;
+    for (let i = 0; i < total; i++) {
+      const o = i * 16, c = i * 6, ox = B[o + 12]! - cam.x, oz = B[o + 14]! - cam.z, d = Math.hypot(ox, oz); if (d > 170 || (d > 6 && ox * dir.x + oz * dir.z < d * 0.3)) continue;
+      if (d < 20 && n < CROWD_NEAR) { this.closeMesh.setMatrixAt(n, this.m4.fromArray(B, o)); this.closeA.setXYZ(n, A[c]!, A[c + 1]!, A[c + 2]!); this.closeB.setXYZ(n, A[c + 3]!, A[c + 4]!, A[c + 5]!); n++; }
+      else { for (let k = 0; k < 16; k++) M[m * 16 + k] = B[o + k]!; a.setXYZ(m, A[c]!, A[c + 1]!, A[c + 2]!); b.setXYZ(m, A[c + 3]!, A[c + 4]!, A[c + 5]!); m++; }
+    }
+    this.crowdMesh.count = m; this.closeMesh.count = n; this.closeMesh.visible = n > 0; this.crowdMesh.visible = m > 0; for (const x of [this.closeMesh.instanceMatrix, this.crowdMesh.instanceMatrix, this.closeA, this.closeB, a, b]) x.needsUpdate = true;
   }
 
   private flags(): void {
@@ -393,17 +420,17 @@ export class World {
   }
 
   setQuality(q: Quality): void {
-    const Q = QUALITY[q]; this.treeNear = Q.treeNear; this.crowdMesh.count = Math.floor(this.crowdTotal * Q.crowd);
+    const Q = QUALITY[q]; this.treeNear = Q.treeNear; this.crowdShare = Q.crowd; this.lodT = 0;
     if (this.sun.shadow.mapSize.x !== Q.shadow) { this.sun.shadow.mapSize.set(Q.shadow, Q.shadow); this.sun.shadow.map?.dispose(); this.sun.shadow.map = null; }
   }
 
-  update(dt: number, focus: THREE.Vector3, cam: THREE.Vector3, scoped: boolean): void {
+  update(dt: number, focus: THREE.Vector3, cam: THREE.Vector3, dir: THREE.Vector3, scoped: boolean): void {
     this.time.value += dt; this.cheer.value = Math.max(0, this.cheer.value - dt * 0.4);
-    this.updateCovers(dt);
+    this.updateCovers(dt); this.lodT -= dt; if (scoped) { this.crowdMesh.visible = this.closeMesh.visible = false; this.lodT = 0; } else if (this.lodT <= 0 || this.lodDir.dot(dir) < 0.97 || this.lodAt.distanceToSquared(cam) > 16) { this.lodT = 0.25; this.lodDir.copy(dir); this.lodAt.copy(cam); this.crowdLod(cam, dir); }
     const d = LOOK.sunDir, l = Math.hypot(...d), step = 0.5;
     // Snap the shadow camera so that shadow edges do not swim.
     const fx = Math.round(focus.x / step) * step, fy = Math.round(focus.y / step) * step, fz = Math.round(focus.z / step) * step;
     this.sun.target.position.set(fx, fy, fz); this.sun.position.set(fx + (d[0] / l) * 150, fy + (d[1] / l) * 150, fz + (d[2] / l) * 150);
-    for (const c of this.cells) { const near = !scoped && Math.hypot(c.x - cam.x, c.z - cam.z) < this.treeNear + 30; c.near.visible = near; c.far.visible = !near; }
+    for (const c of this.cells) { const near = !scoped && Math.hypot(c.x - cam.x, c.z - cam.z) < this.treeNear + 30; c.near.visible = c.trunk.visible = near; c.far.visible = !near; }
   }
 }
