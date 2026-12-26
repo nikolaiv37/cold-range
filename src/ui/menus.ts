@@ -44,7 +44,7 @@ export class Menus {
     this.on(e, { go: this.act.race, back: () => this.main() }); this.mount(e, () => this.main());
   }
   settings(back: () => void): void {
-    const s = this.save(), e = el('div', 'screen', `<div class="sheet"><h2>Settings</h2>
+    const s = this.save(), e = el('div', 'screen', `<div class="sheet long"><h2>Settings</h2>
       <div class="row"><div>Graphics<small>High adds contact shadows and sharper light. Press F3 in a race to see the frame rate.</small></div><div class="seg" data-seg="q"></div></div>
       <div class="row"><div>Menu theme</div><div class="seg" data-seg="t"></div></div><div class="row"><div>Reduce shake and flashes</div><div class="seg" data-seg="m"></div></div>
       <div class="row"><div>Rhythm</div><div class="seg" data-seg="r"></div></div>
