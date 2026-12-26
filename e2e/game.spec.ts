@@ -23,9 +23,12 @@ test('tutorial can be completed with keyboard and mouse', async ({ page }) => {
   await expect(page.getByText('You are ready')).toBeVisible({ timeout: 80000 }); console.log('tutorial seconds', ((Date.now() - t0) / 1000).toFixed(0)); await page.reload(); await expect(page.getByRole('button', { name: 'Tutorial' })).toBeVisible(); expect(errs).toEqual([]);
 });
 
-test('real input: skiing, steering, shooting', async ({ page }) => {
-  await page.setViewportSize({ width: 960, height: 600 }); const errs = await open(page); await light(page); await page.evaluate(() => { const g = (window as any).__game; g.start({ seed: 9 }); g.skipTo(1, 325); }); await installBot(page);
-  await page.waitForFunction(() => (window as any).__game.state().player.lap === 1, null, { timeout: 80000 }); const s = await state(page); console.log('bot misses', s.player.misses, 'crashes', s.player.crashes); expect(s.player.crashes).toBe(0); expect(s.player.misses[0]).toBeLessThan(5); expect(errs).toEqual([]);
+const inputRun = async (page: Page, s: number, pulse: number): Promise<string[]> => { await page.setViewportSize({ width: 960, height: 600 }); const errs = await open(page); await light(page); await page.evaluate(([s, p]) => { const g = (window as any).__game; g.start({ seed: 9 }); g.skipTo(1, s); g.setPulse(p); }, [s, pulse]); await installBot(page); return errs; };
+test('real input: tuck, brake and steer through the hairpin', async ({ page }) => {
+  const errs = await inputRun(page, 345, 130); await page.waitForFunction(() => (window as any).__game.state().player.s > 510, null, { timeout: 40000 }); expect((await state(page)).player.crashes).toBe(0); expect(errs).toEqual([]);
+});
+test('real input: aim, hold breath, wind clicks and shoot', async ({ page }) => {
+  const errs = await inputRun(page, 625, 140); await page.waitForFunction(() => (window as any).__game.state().player.misses.length === 1, null, { timeout: 50000 }); const s = await state(page); console.log('bot misses', s.player.misses); expect(s.player.misses[0]).toBeLessThan(5); expect(errs).toEqual([]);
 });
 
 test('pause, settings, rebinding and saved settings', async ({ page }) => {

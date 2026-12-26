@@ -159,6 +159,6 @@ export class Brain {
     if (Math.abs(need - st.clicks) > 1.2) inp.clicks = Math.sign(need - st.clicks);
     const windy = Math.abs(race.wind) > A.strongWind ? 0.85 : 1;
     const enough = (A.fireAt[pos] * windy + this.aimed * A.patience) * this.style.shotCare * this.nerve;
-    if (this.aimed > A.minAim && err < r * enough) this.armed = A.trigger;
+    if (this.aimed > A.minAim && err < r * Math.min(enough, A.fireLimit)) this.armed = A.trigger;
   }
 }

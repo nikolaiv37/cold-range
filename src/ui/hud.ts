@@ -61,6 +61,7 @@ export class Hud {
   event(e: RaceEvent, r: Race): void {
     const a = r.player!; if (e.id !== a.id) return;
     if (e.type === 'shot') { const n = e.value! - 1, cls = e.hit ? 'hit' : 'miss'; this.five[n]!.className = cls; this.dots[a.shoot.stage * 5 + n]!.className = `dot ${cls}`; this.flash = 1; if (!e.hit && !this.lesson) this.call('Miss'); }
+    else if (e.type === 'start' && !this.lesson) this.call('Go!');
     else if (e.type === 'stageStart') this.five.forEach((d) => (d.className = ''));
     else if (e.type === 'stageDone') this.call(e.value === 0 ? 'Clean!' : `${e.value} penalty loop${e.value === 1 ? '' : 's'}`);
     else if (e.type === 'crash') this.call('Crash!'); else if (e.type === 'lap' && !this.lesson) this.call(e.value === T.race.laps - 1 ? 'Final lap' : `Lap ${e.value! + 1}`);

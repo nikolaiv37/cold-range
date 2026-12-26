@@ -240,7 +240,7 @@ export class Athletes {
       const early = a.phase === 'wait' && a.startT - race.t > 30;
       if (a.phase === 'gone' || early || (a.isPlayer && this.hidePlayer)) { this.hide(a.id); if (!a.isPlayer) { s.x = 1e4; continue; } }
       if (a.phase === 'penalty') c.penaltyPoint(lerp(a.prevP, a.penaltyP, alpha), lerp(a.prevD, a.d, alpha), p);
-      else if (a.phase === 'wait') { const q = clamp((a.startT - race.t) / T.race.interval, 0, 3); c.point(-1.2 - Math.max(0, q - 1) * 3.2, q > 1 ? 1.5 : 0, p); }
+      else if (a.phase === 'wait') { const left = a.startT - race.t, k = smooth(5.5, 3.5, left), q = Math.max(0, Math.floor((left - 0.01) / T.race.interval)); c.point(lerp(-3.2 - q * 2.8, 0, k), lerp(5.2, 0, k), p); /* queue at the side, step up last */ }
       else c.point(lerp(a.prevS, a.s, alpha), lerp(a.prevD, a.d, alpha), p);
       s.x = p.x; s.y = p.y; s.z = p.z;
       const far = Math.hypot(p.x - cam.x, p.z - cam.z) > 210; if (far && !a.isPlayer) { this.hide(a.id); continue; }
@@ -310,7 +310,7 @@ export class Athletes {
     }
     // Rifle: on the back, or in the shoulder pointing at the targets.
     const inHand = clamp(q[RIF]!, 0, 1), back = v[7]!.copy(pel).addScaledVector(up, 0.12).addScaledVector(fr, -0.17).addScaledVector(rt, 0.03);
-    const stand = q[RIF]! > 1.2, held = v[8]!.copy(neck).addScaledVector(F, stand ? 0.12 : 0.1).addScaledVector(U, stand ? 0.09 : 0.1).addScaledVector(R, stand ? 0.02 : 0.03).addScaledVector(F, -0.05 * s.kick);
+    const stand = q[RIF]! > 1.2, held = v[8]!.copy(neck).addScaledVector(F, stand ? 0.25 : 0.24).addScaledVector(U, stand ? 0.07 : 0.09).addScaledVector(R, stand ? 0.05 : 0.055).addScaledVector(F, -0.05 * s.kick);
     back.lerp(held, inHand); const dir = v[9]!.copy(up).addScaledVector(rt, 0.12).lerp(v[10]!.copy(F).addScaledVector(U, 0.05 * s.kick), inHand).normalize();
     const e = v[11]!.copy(fr).multiplyScalar(-1).lerp(U, inHand).normalize(); v[12]!.crossVectors(dir, e).normalize(); e.crossVectors(v[12]!, dir);
     this.place('rifle', id, back, e, dir);

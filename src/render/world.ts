@@ -64,9 +64,9 @@ export class World {
     let h = lerp(near, sh / sw, smooth(half + 2, half + 16, dist));
     const away = smooth(10, 120, Math.min(dist, bd + 8));
     h += away * ((fbm(x * 0.011 + 5, z * 0.011) - 0.42) * 34 + smooth(120, 420, Math.hypot(x + 30, z - 40)) * 26);
-    h += smooth(half + 1, half + 6, dist) * (noise(x * 0.16, z * 0.16) - 0.5) * 0.7 * (1 - flat);
+    h += smooth(half + 1, half + 6, dist) * (noise(x * 0.09, z * 0.09) - 0.5) * 0.28 * (1 - flat);
     h = lerp(h, 0, flat);
-    h -= 0.8 * (1 - smooth(half + 2.2, half + 6.5, dist)) * (1 - flat);
+    h -= 0.8 * (1 - smooth(half + 5.2, half + 9.5, dist)) * (1 - flat);
     // Earth bank behind the targets.
     h += 5 * smooth(-62, -68, z) * (1 - smooth(-76, -92, z)) * smooth(-126, -112, x) * (1 - smooth(-46, -32, x));
     return { h, dist, half };
@@ -128,15 +128,18 @@ export class World {
   }
 
   private ribbon(n: number, closed: boolean, at: (i: number) => { p: CoursePoint; half: number; bank: number }): THREE.BufferGeometry {
-    const cols = [-1.0, -0.72, -0.42, -0.14, 0.14, 0.42, 0.72, 1.0], rows = closed ? n + 1 : n, W = cols.length + 4;
+    const cols = [-1.0, -0.72, -0.42, -0.14, 0.14, 0.42, 0.72, 1.0], rows = closed ? n + 1 : n, W = cols.length + 6;
     const pos: number[] = [], ac: number[] = [], side: number[] = [], color: number[] = [], idx: number[] = [];
     for (let i = 0; i < rows; i++) {
       const { p, half, bank } = at(i % n), rx = -p.tz, rz = p.tx;
       const put = (d: number, y: number, shade: number): void => { pos.push(p.x + rx * d, p.y + y, p.z + rz * d); ac.push(d); side.push(rx, rz); color.push(shade * 0.98, shade * 0.99, shade); };
       const wob = (noise(i * 0.06, 3) - 0.5) * 0.3, wob2 = (noise(i * 0.06, 9) - 0.5) * 0.3;
-      put(-half - 3.6 + wob, lerp(0.0, -1.0, bank), 1); put(-half - 0.75 + wob, 0.03 + bank * (0.34 + wob * 0.3), 1);
+      // The shoulder runs out until it meets the real ground, so the coarse terrain never cuts through it.
+      const reach = bank > 0.5 ? 10 : 3.6, join = (d: number): number => (bank < 0.02 ? 0 : lerp(0, this.ground(p.x + rx * d, p.z + rz * d).h - p.y - 0.1, bank));
+      const jl = join(-half - reach), jr = join(half + reach);
+      put(-half - reach, jl, 1); put(-half - reach * 0.45 + wob, 0.03 + jl * 0.3 + bank * 0.12, 1); put(-half - 0.75 + wob, 0.03 + bank * (0.34 + wob * 0.3), 1);
       for (const q of cols) put(q * half, 0.03, 0.93 + 0.05 * Math.abs(q));
-      put(half + 0.75 + wob2, 0.03 + bank * (0.34 + wob2 * 0.3), 1); put(half + 3.6 + wob2, lerp(0.0, -1.0, bank), 1);
+      put(half + 0.75 + wob2, 0.03 + bank * (0.34 + wob2 * 0.3), 1); put(half + reach * 0.45 + wob2, 0.03 + jr * 0.3 + bank * 0.12, 1); put(half + reach, jr, 1);
     }
     for (let i = 0; i < rows - 1; i++) for (let j = 0; j < W - 1; j++) { const a = i * W + j, b = a + W; idx.push(a, a + 1, b, b, a + 1, b + 1); }
     const g = new THREE.BufferGeometry();
@@ -176,7 +179,7 @@ export class World {
 
   private treeGeometry(detail: boolean): THREE.BufferGeometry {
     const layers = detail ? 7 : 4, seg = detail ? 8 : 5, pos: number[] = [], col: number[] = [], nor: number[] = [];
-    const deep = new THREE.Color('#122a24'), green = new THREE.Color('#2f5a4a'), snow = new THREE.Color('#f0f5fc');
+    const deep = new THREE.Color(detail ? '#0f3a2c' : '#1c5241'), green = new THREE.Color('#2f7259'), snow = new THREE.Color(detail ? '#e9f1f8' : '#d5e4e6');
     const tri = (a: number[], b: number[], c: number[], ca: THREE.Color, cb: THREE.Color, cc: THREE.Color): void => {
       pos.push(...a, ...b, ...c); for (const k of [ca, cb, cc]) col.push(k.r, k.g, k.b);
       // Rounded normals keep the crown soft instead of faceted.
@@ -277,7 +280,7 @@ export class World {
     const p = this.p, c = this.course;
     let k = 0;
     for (const [from, to, sides] of [[8, 60, [-1, 1]], [150, 292, [1]], [185, 290, [-1]], [436, 512, [-1]], [560, 612, [-1]], [612, 632, [-1, 1]]] as [number, number, number[]][])
-      for (let s = from; s < to; s += 6.1) for (const side of sides) {
+      for (const side of sides) for (let s: number = from; s < to; s += 6.1 / Math.max(0.5, 1 - side * (c.at(c.half, s + 3) + 1.7) * c.at(c.k, s + 3))) {
         const d = side * (c.at(c.half, s + 3) + 1.7); c.point(s + 3, d, p);
         const a = Math.atan2(-p.tz, p.tx) + (side > 0 ? Math.PI : 0), tilt = p.slope; k++;
         const g0 = signs.length; board(0, 0, 0, 0, k, false); const g = signs[g0]!; g.rotateZ(side > 0 ? -tilt : tilt).rotateY(a).translate(p.x, p.y + 0.12, p.z);
@@ -345,7 +348,7 @@ export class World {
     for (const [from, to, side, rows, prob] of [[10, 62, -1, 2, 0.6], [185, 290, 1, 3, 0.75], [185, 290, -1, 2, 0.65], [436, 512, -1, 3, 0.8], [562, 612, -1, 2, 0.6]] as [number, number, number, number, number][])
       for (let s = from; s < to; s += 0.8) for (let r = 0; r < rows; r++) if (rng.next() < prob) {
         const d = side * (c.at(c.half, s) + 3.2 + r * 0.95 + rng.range(-0.2, 0.2)); c.point(s, d, p);
-        spots.push([p.x, this.ground(p.x, p.z).h - 0.03, p.z, Math.atan2(side * p.tz, -side * p.tx) + rng.range(-0.4, 0.4)]);
+        spots.push([p.x, p.y + 0.1, p.z, Math.atan2(side * p.tz, -side * p.tx) + rng.range(-0.4, 0.4)]);
       }
     // Shuffle so that lower quality thins the crowd evenly.
     for (let i = spots.length - 1; i > 0; i--) { const j = rng.int(i + 1), t = spots[i]!; spots[i] = spots[j]!; spots[j] = t; }
@@ -363,7 +366,7 @@ export class World {
     // Red wind flags along the range tell the shooter what the bullet will feel.
     for (const z of [-20, -34, -48]) for (const l of [0, 4, 8, 12, 15]) { const x = this.laneX[l]! + 1.3; spots.push([x, 1.36, z, 0.55, -1]); poles.push(paint(new THREE.CylinderGeometry(0.018, 0.018, 1.6, 5).translate(x, 0.8, z), '#e8edf4')); }
     const rng = new Rng(8), c = this.course;
-    for (let i = 0; i < 46; i++) { const s = i < 24 ? rng.range(190, 288) : rng.range(440, 510), side = i < 24 && i % 2 ? 1 : -1; c.point(s, side * (c.at(c.half, s) + rng.range(3.4, 5.4)), this.p); const y = this.ground(this.p.x, this.p.z).h + 2.3; spots.push([this.p.x, y, this.p.z, 0.8, rng.int(COUNTRIES.length)]); poles.push(paint(new THREE.CylinderGeometry(0.012, 0.012, 1.1, 4).translate(this.p.x, y - 0.25, this.p.z), '#caa67a')); }
+    for (let i = 0; i < 46; i++) { const s = i < 24 ? rng.range(190, 288) : rng.range(440, 510), side = i < 24 && i % 2 ? 1 : -1; c.point(s, side * (c.at(c.half, s) + rng.range(3.4, 5.4)), this.p); const y = this.p.y + 2.4; spots.push([this.p.x, y, this.p.z, 0.8, rng.int(COUNTRIES.length)]); poles.push(paint(new THREE.CylinderGeometry(0.012, 0.012, 1.1, 4).translate(this.p.x, y - 0.25, this.p.z), '#caa67a')); }
     const m = new THREE.MeshStandardMaterial({ map: flagAtlas(), side: THREE.DoubleSide, roughness: 0.8 }), uv = new THREE.InstancedBufferAttribute(new Float32Array(spots.length), 1);
     g.setAttribute('cell', uv);
     m.onBeforeCompile = (s) => {

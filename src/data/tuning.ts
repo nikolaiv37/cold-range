@@ -200,6 +200,7 @@ export const T = {
     aimSpeed: 330, // mm/s fastest sight movement between targets
     trigger: 0.13, // s from decision to shot
     fireAt: [0.5, 0.52], // share of the hit radius that looks good enough, prone and standing
+    fireLimit: 0.92, // nobody shoots when the sight looks clearly off the target
     patience: 0.13, // how much that share grows per second of waiting
     eye: [7.6, 18], // mm error in reading the sight, prone and standing, before pulse makes it worse
     eyeTau: 0.6, // s how long a reading error lasts

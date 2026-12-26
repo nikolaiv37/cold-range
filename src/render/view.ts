@@ -31,7 +31,7 @@ export class View {
   private composer!: EffectComposer; private grade!: ShaderPass; private race: Race | null = null;
   private pos = new THREE.Vector3(0, 6, 20); private look = new THREE.Vector3(); private wantPos = new THREE.Vector3(); private wantLook = new THREE.Vector3(); private focus = new THREE.Vector3(); private eye = new THREE.Vector3(); private aimAt = new THREE.Vector3(); private hp = new THREE.Vector3();
   private p: CoursePoint = { x: 0, y: 0, z: 0, tx: 1, tz: 0, slope: 0 }; private q: CoursePoint = { x: 0, y: 0, z: 0, tx: 1, tz: 0, slope: 0 };
-  private time = 0; private fov = 58; private snap = true; private orbit = 0; private breath = 0; private resT = 0; private w = 0; private h = 0; private finishT = 0;
+  private time = 0; private fov = 58; private snap = true; private orbit = 0; private breath = 0; private resT = 0; private w = 0; private h = 0; private finishT = 0; private dodge = 0;
 
   constructor(canvas: HTMLCanvasElement, course: Course) {
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
@@ -72,13 +72,17 @@ export class View {
   }
   private raceCamera(race: Race, alpha: number, dt: number): void {
     const a = race.player ?? race.athletes[0]!, c = race.course, p = this.p, q = this.q, pen = a.phase === 'penalty';
-    const s = a.phase === 'wait' ? -1.2 : lerp(a.prevS, a.s, alpha), d = lerp(a.prevD, a.d, alpha), pp = lerp(a.prevP, a.penaltyP, alpha);
+    const s = a.phase === 'wait' ? 0 : lerp(a.prevS, a.s, alpha), d = lerp(a.prevD, a.d, alpha), pp = lerp(a.prevP, a.penaltyP, alpha);
     if (pen) { c.penaltyPoint(pp, d, p); c.penaltyPoint(pp + 3.5, 0, q); } else { c.point(s, d, p); c.point(s + 7, d * 0.55, q); }
     const speed = clamp((a.v - 4) / 10, 0, 1); let fx = p.tx * 0.55 + q.tx * 0.45, fz = p.tz * 0.55 + q.tz * 0.45; const l = Math.hypot(fx, fz) || 1; fx /= l; fz /= l;
     const low = a.tucking ? 0.35 : 0; let back = 5.1, up = 2.25 - low, ahead = 9, wantFov = lerp(56, 74, speed);
     if (this.mode === 'close') { back = 3.0; up = 1.75 - low; wantFov += 6; } else if (this.mode === 'heli') { back = 15; up = 12; ahead = 10; wantFov = 44; }
     this.wantPos.set(p.x - fx * back - fz * 0.35, p.y + up - (pen ? 0 : p.slope) * back, p.z - fz * back + fx * 0.35);
     this.wantLook.set(p.x + fx * ahead, p.y + 1.0 + (pen ? 0 : clamp((c.at(c.y, s + ahead) - p.y), -3, 3)) * 0.9, p.z + fz * ahead);
+    // A rival close behind would hide the skier: slide the camera out and up.
+    let block = 0; if (a.phase !== 'penalty') for (const o of race.athletes) { if (o === a || o.phase === 'wait' || o.phase === 'gone' || o.phase === 'penalty') continue; let gap = a.s - o.s; if (gap < -300) gap += c.length; if (gap > 0.6 && gap < back + 3 && Math.abs(o.d - a.d) < 1.6) block = 1; }
+    this.dodge += (block - this.dodge) * Math.min(1, dt * 2.6); const side = a.d > 1.5 ? -1 : 1;
+    this.wantPos.x += -fz * 1.5 * this.dodge * side; this.wantPos.z += fx * 1.5 * this.dodge * side; this.wantPos.y += 1.15 * this.dodge;
     if (a.phase === 'finished') { this.finishT += dt; const k = smooth(0, 1.2, this.finishT), o = Math.PI - 2.35 * smooth(0, 3, this.finishT) - this.finishT * 0.06; this.wantPos.lerp(this.eye.set(p.x + Math.cos(o) * 5.4, p.y + 1.65, p.z - Math.sin(o) * 5.4), k); this.wantLook.lerp(this.eye.set(p.x, p.y + 1.25, p.z), k); wantFov = 50; } else this.finishT = 0;
     if (a.phase === 'approach' || a.phase === 'leave') { this.wantPos.y += 0.35; }
     // Mat: move behind the shoulder, then into the sight.
