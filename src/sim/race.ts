@@ -131,7 +131,7 @@ export class Race {
         if (a.v > cap) a.v = cap;
         const goal = dist < 5 ? C.matD : C.corridorD;
         a.d += clamp(goal - a.d, -3.2 * dt, 3.2 * dt);
-        if (dist <= 0.12) { a.s = c.laneS(a.shoot.lane); if (Math.abs(a.d - C.matD) < 0.1) { a.d = C.matD; a.v = 0; a.phase = 'setup'; a.phaseT = 0; this.emit({ type: 'stageStart', id: a.id, value: a.shoot.stage }); } }
+        if (dist <= 0.12) { a.s = c.laneS(a.shoot.lane); if (Math.abs(a.d - C.matD) < 0.1) { a.d = C.matD; a.v = 0; a.stagePulse.push(a.pulse); a.phase = 'setup'; a.phaseT = 0; this.emit({ type: 'stageStart', id: a.id, value: a.shoot.stage }); } }
         return;
       }
       case 'setup':

@@ -1,0 +1,44 @@
+import { expect, test, type Page } from '@playwright/test';
+import { installBot } from './bot';
+
+const state = (p: Page): Promise<any> => p.evaluate(() => (window as any).__game.state());
+const open = async (p: Page): Promise<string[]> => { const errs: string[] = []; p.on('pageerror', (e) => errs.push(String(e))); p.on('console', (m) => { if (m.type() === 'error') errs.push(m.text()); }); await p.goto('/'); await expect(p.locator('.title')).toBeVisible(); return errs; };
+
+// Three complete races through the real menus, at 12x speed, one per difficulty.
+for (const [diff, style] of [['Easy', 'metronome'], ['Normal', 'patient'], ['Hard', 'gambler']] as const)
+  test(`full race on ${diff}, results, restart`, async ({ page }) => {
+    const errs = await open(page); await page.getByRole('button', { name: 'Race', exact: true }).click(); await page.getByRole('button', { name: diff, exact: true }).click(); await page.getByRole('button', { name: 'Start race' }).click();
+    await page.evaluate((s) => { const g = (window as any).__game; g.auto(s); g.speed(12); }, style);
+    for (const [phase, lap] of [['ski', 0], ['shoot', 0], ['shoot', 1], ['ski', 2], ['finished', 3]] as const) { await page.waitForFunction(([f, l]) => { const s = (window as any).__game.state().player; return s.phase === f && s.lap === l; }, [phase, lap] as const, { timeout: 60000, polling: 50 }); await page.screenshot({ path: `shots/race-${diff}-${phase}${lap}.png` }); }
+    await expect(page.locator('.results')).toBeVisible({ timeout: 20000 }); await expect(page.locator('.results tbody tr')).toHaveCount(30); await expect(page.locator('tr.run')).toHaveCount(0, { timeout: 20000 });
+    const s = await state(page); console.log(diff, 'time', s.player.finish.toFixed(1), 'misses', s.player.misses.join('+'), 'rank', await page.locator('.place').textContent()); expect(s.player.finish).toBeGreaterThan(300); expect(s.player.finish).toBeLessThan(480);
+    await page.screenshot({ path: `shots/race-${diff}-results.png` }); await page.keyboard.press('Enter'); await expect.poll(async () => (await state(page)).state).toBe('race'); expect((await state(page)).player.phase).toBe('wait'); expect(errs).toEqual([]);
+  });
+
+// Input tests do not need pretty pixels: a small Low-quality window keeps the frame rate up.
+const light = (p: Page): Promise<void> => p.evaluate(() => { const g = (window as any).__game.raw; g.save.quality = 'low'; g.view.setQuality('low'); });
+
+test('tutorial can be completed with keyboard and mouse', async ({ page }) => {
+  await page.setViewportSize({ width: 960, height: 600 }); const errs = await open(page); await light(page); await page.getByRole('button', { name: 'Learn in 60 seconds' }).click(); const t0 = Date.now(); await installBot(page);
+  await expect(page.getByText('You are ready')).toBeVisible({ timeout: 80000 }); console.log('tutorial seconds', ((Date.now() - t0) / 1000).toFixed(0)); await page.reload(); await expect(page.getByRole('button', { name: 'Tutorial' })).toBeVisible(); expect(errs).toEqual([]);
+});
+
+test('real input: skiing, steering, shooting', async ({ page }) => {
+  await page.setViewportSize({ width: 960, height: 600 }); const errs = await open(page); await light(page); await page.evaluate(() => { const g = (window as any).__game; g.start({ seed: 9 }); g.skipTo(1, 325); }); await installBot(page);
+  await page.waitForFunction(() => (window as any).__game.state().player.lap === 1, null, { timeout: 80000 }); const s = await state(page); console.log('bot misses', s.player.misses, 'crashes', s.player.crashes); expect(s.player.crashes).toBe(0); expect(s.player.misses[0]).toBeLessThan(5); expect(errs).toEqual([]);
+});
+
+test('pause, settings, rebinding and saved settings', async ({ page }) => {
+  const errs = await open(page); await page.getByRole('button', { name: 'Settings' }).click(); await page.locator('[data-key=effortUp]').click(); await page.keyboard.press('KeyI'); await expect(page.locator('[data-key=effortUp]')).toHaveText('I'); await page.getByRole('button', { name: 'Light' }).click(); await page.waitForTimeout(500);
+  await page.screenshot({ path: 'shots/light.png' }); await page.reload(); await expect(page.locator('body')).toHaveClass(/light/);
+  await page.evaluate(() => { const g = (window as any).__game; g.start({ seed: 1 }); g.skipTo(1, 20); }); await page.keyboard.press('KeyI'); await expect.poll(async () => (await state(page)).player.effort).toBe(2);
+  await page.keyboard.press('Escape'); await expect(page.getByText('Paused')).toBeVisible(); const a = (await state(page)).t; await page.waitForTimeout(300); expect((await state(page)).t).toBe(a);
+  await page.waitForTimeout(200); await page.keyboard.press('Escape'); await expect.poll(async () => (await state(page)).t).toBeGreaterThan(a);
+  await page.keyboard.press('F3'); await expect(page.locator('.perf')).toContainText('fps'); await page.keyboard.press('Escape'); await page.getByRole('button', { name: 'Main menu' }).click(); await expect(page.locator('.title')).toBeVisible(); expect(errs).toEqual([]);
+});
+
+test('sound graph runs and produces a signal', async ({ page }) => {
+  const errs = await open(page); await page.mouse.click(900, 500);
+  const peak = await page.evaluate(async () => { const g = (window as any).__game, au = g.raw.audio; g.start({ seed: 2 }); g.skipTo(1, 200); const an = au.ctx.createAnalyser(); au.master.connect(an); const b = new Float32Array(an.fftSize), out: Record<string, number> = {}; const read = async (ms: number): Promise<number> => { let m = 0; const t = performance.now(); while (performance.now() - t < ms) { await new Promise((r) => setTimeout(r, 15)); an.getFloatTimeDomainData(b); for (const v of b) m = Math.max(m, Math.abs(v)); } return m; }; out.skiing = await read(1000); au.rifle(1); out.rifle = await read(300); au.hit(); au.cheer(1); out.cheer = await read(700); return out; });
+  console.log('audio peaks', peak); expect(peak.skiing).toBeGreaterThan(0.02); expect(peak.rifle).toBeGreaterThan(peak.skiing!); expect(errs).toEqual([]);
+});

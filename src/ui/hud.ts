@@ -1,0 +1,117 @@
+import { countryByCode } from '../data/countries';
+import { keyName, type Save } from '../data/store';
+import { EFFORT_NAMES, T } from '../data/tuning';
+import { flagUrl } from '../render/flags';
+import { clamp } from '../sim/math';
+import type { Race, RaceEvent } from '../sim/race';
+
+export function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', html = ''): HTMLElementTagNameMap[K] { const e = document.createElement(tag); if (cls) e.className = cls; if (html) e.innerHTML = html; return e; }
+export const esc = (s: string): string => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
+export function clock(t: number, dec = 1): string { const m = Math.floor(t / 60), s = t - m * 60; return `${m}:${s.toFixed(dec).padStart(dec ? 3 + dec : 2, '0')}`; }
+export const gapText = (g: number): string => (g <= 0 ? 'Leader' : `+${g.toFixed(1)}`);
+export const ordinal = (n: number): string => (n % 10 === 1 && n % 100 !== 11 ? 'st' : n % 10 === 2 && n % 100 !== 12 ? 'nd' : n % 10 === 3 && n % 100 !== 13 ? 'rd' : 'th');
+
+const MAP = { w: 210, h: 150, pad: 14 };
+
+export class Hud {
+  readonly root = el('div', 'hud hidden');
+  private $: Record<string, HTMLElement> = {}; private cache = new Map<HTMLElement, string>();
+  private map!: CanvasRenderingContext2D; private bg!: HTMLCanvasElement; private mx = (x: number): number => x; private mz = (z: number): number => z;
+  private splitT = 0; private rank = 0; private beatT = 0; private lastScore = -1; private flash = 0; private hintText = '';
+  private dots: HTMLElement[] = []; private five: HTMLElement[] = []; private pips: HTMLElement[] = []; private effortEls: HTMLElement[] = [];
+  lesson = false;
+
+  constructor(parent: HTMLElement, private save: () => Save) {
+    this.root.innerHTML = `
+      <div class="scope" data-k="scope"><div class="tube" data-k="tube"></div><div class="ring"></div><div class="flash" data-k="flash"></div></div>
+      <div class="plate rank" data-k="rankbox"><div class="pos num" data-k="pos"></div><div class="who"><b><img data-k="flag" alt=""><span data-k="name" style="color:inherit;font-size:inherit"></span></b><span class="num" data-k="gap"></span></div><div class="clock num" data-k="clock"></div></div>
+      <div class="plate stages" data-k="stages"><div>Prone ${'<i class="dot"></i>'.repeat(5)}</div><div>Standing ${'<i class="dot"></i>'.repeat(5)}</div></div>
+      <div class="plate split off num" data-k="split"></div>
+      <div class="plate map" data-k="mapbox"><canvas width="${MAP.w * 2}" height="${MAP.h * 2}" data-k="map"></canvas><div class="lap" data-k="lap"></div></div>
+      <div class="plate pulse" data-k="pulsebox"><span class="big num" data-k="pulse"></span><span class="unit">bpm</span><svg class="heart" data-k="heart" viewBox="0 0 24 24"><path fill="currentColor" d="M12 21S3 14.6 3 8.6A4.9 4.9 0 0 1 12 6a4.9 4.9 0 0 1 9 2.6C21 14.6 12 21 12 21z"/></svg><div class="aim" data-k="aim"></div><div class="bar" data-k="pbar"><i></i></div></div>
+      <div class="plate energy" data-k="energy"><div>Stamina <span class="num" data-k="st"></span><div class="bar" data-k="sbar"><i></i></div></div><div>Sprint reserve <span class="num" data-k="re"></span><div class="bar" data-k="rbar"><i></i></div></div></div>
+      <div class="plate drive" data-k="drive"><div class="efforts">${EFFORT_NAMES.map((n) => `<b>${n}</b>`).join('')}</div><div class="beat" data-k="beat"><div class="zone" data-k="zone"></div><div class="m" data-k="m1"></div><div class="m" data-k="m2"></div></div><div class="speed num"><span data-k="tech"></span><span data-k="draft"></span><b data-k="speed"></b></div></div>
+      <div class="plate five" data-k="five">${'<i></i>'.repeat(5)}</div>
+      <div class="plate windbox num" data-k="windbox"><div class="arrow"><svg viewBox="0 0 74 20" data-k="arrow"><path fill="currentColor" d="M0 8h54V1l20 9-20 9v-7H0z"/></svg><span data-k="wind"></span></div><div class="pips">${'<i></i>'.repeat(17)}</div><div style="margin-top:8px;color:var(--dim)" data-k="windtip"></div></div>
+      <div class="plate holdbox" data-k="holdbox"><span data-k="holdtext"></span><div class="bar" data-k="hbar"><i></i></div><div class="keys2" data-k="holdkeys"></div></div>
+      <div class="hint" data-k="hint"></div><div class="call" data-k="call"></div>
+      <div class="plate lesson hidden" data-k="lesson"></div><div class="plate perf hidden" data-k="perf"></div>`;
+    this.root.querySelectorAll<HTMLElement>('[data-k]').forEach((e) => { this.$[e.dataset.k!] = e; });
+    this.dots = [...this.root.querySelectorAll<HTMLElement>('.dot')]; this.five = [...this.$.five!.querySelectorAll('i')]; this.pips = [...this.$.windbox!.querySelectorAll<HTMLElement>('.pips i')]; this.effortEls = [...this.root.querySelectorAll<HTMLElement>('.efforts b')];
+    this.map = (this.$.map as HTMLCanvasElement).getContext('2d')!; parent.append(this.root);
+  }
+  private text(k: string, v: string): void { const e = this.$[k]!; if (this.cache.get(e) !== v) { this.cache.set(e, v); e.textContent = v; } }
+  private show(k: string, on: boolean): void { this.$[k]!.classList.toggle('hidden', !on); }
+  private bar(k: string, v: number, hot: boolean): void { const e = this.$[k]!; (e.firstElementChild as HTMLElement).style.transform = `scaleX(${clamp(v, 0, 1).toFixed(3)})`; e.classList.toggle('hot', hot); }
+
+  setRace(r: Race): void {
+    const a = r.player!, c = r.course; (this.$.flag as HTMLImageElement).src = flagUrl(countryByCode(a.country)); this.text('name', a.name);
+    this.dots.forEach((d) => (d.className = 'dot')); this.five.forEach((d) => (d.className = '')); this.rank = 0; this.splitT = 0; this.$.split!.classList.add('off'); this.lastScore = -1; this.$.call!.classList.remove('show'); this.$.call!.textContent = '';
+    const xs = Math.min(...c.x), xe = Math.max(...c.x), zs = Math.min(...c.z), ze = Math.max(...c.z), k = Math.min((MAP.w - MAP.pad * 2) / (xe - xs), (MAP.h - MAP.pad * 2) / (ze - zs));
+    this.mx = (x) => MAP.pad + (x - xs) * k; this.mz = (z) => MAP.pad + (z - zs) * k;
+    this.bg = document.createElement('canvas'); this.bg.width = MAP.w * 2; this.bg.height = MAP.h * 2; const g = this.bg.getContext('2d')!; g.scale(2, 2); g.lineCap = 'round';
+    // Climbs are drawn bright, so the map also explains where the effort goes.
+    for (let i = 0; i < c.n; i += 3) { g.beginPath(); g.strokeStyle = c.slope[i]! > 0.03 ? '#ffffff' : c.slope[i]! < -0.035 ? '#5b82b8' : '#9fb1ca'; g.lineWidth = c.slope[i]! > 0.03 ? 5 : 3.5; g.moveTo(this.mx(c.x[i]!), this.mz(c.z[i]!)); const j = (i + 3) % c.n; g.lineTo(this.mx(c.x[j]!), this.mz(c.z[j]!)); g.stroke(); }
+    g.fillStyle = '#ff5a1f'; g.fillRect(this.mx(c.x[0]!) - 1.5, this.mz(c.z[0]!) - 6, 3, 12);
+  }
+  call(text: string): void { const e = this.$.call!; e.textContent = text; e.classList.remove('show'); void e.offsetWidth; e.classList.add('show'); }
+  setLesson(html: string | null, progress = 0): void { this.lesson = html !== null; this.show('lesson', html !== null); if (html !== null) { const e = this.$.lesson!; if (this.cache.get(e) !== html) { this.cache.set(e, html); e.innerHTML = `${html}<div class="bar hot"><i></i></div><span class="skip">Esc to leave</span>`; } (e.querySelector('.bar i') as HTMLElement).style.transform = `scaleX(${progress})`; } }
+  perf(text: string | null): void { this.show('perf', text !== null); if (text !== null) this.text('perf', text); }
+
+  event(e: RaceEvent, r: Race): void {
+    const a = r.player!; if (e.id !== a.id) return;
+    if (e.type === 'shot') { const n = e.value! - 1, cls = e.hit ? 'hit' : 'miss'; this.five[n]!.className = cls; this.dots[a.shoot.stage * 5 + n]!.className = `dot ${cls}`; this.flash = 1; if (!e.hit && !this.lesson) this.call('Miss'); }
+    else if (e.type === 'stageStart') this.five.forEach((d) => (d.className = ''));
+    else if (e.type === 'stageDone') this.call(e.value === 0 ? 'Clean!' : `${e.value} penalty loop${e.value === 1 ? '' : 's'}`);
+    else if (e.type === 'crash') this.call('Crash!'); else if (e.type === 'lap' && !this.lesson) this.call(e.value === T.race.laps - 1 ? 'Final lap' : `Lap ${e.value! + 1}`);
+    else if (e.type === 'finish') this.call('Finish');
+    else if (e.type === 'split' && !this.lesson) {
+      const s = r.standing(a); if (s.of > 1) { const ch = this.rank ? this.rank - s.rank : 0; this.$.split!.innerHTML = `<b>${s.rank}${ordinal(s.rank)}</b>${s.gap <= 0 ? 'fastest so far' : `+${s.gap.toFixed(1)} s`}${ch ? `<br>${ch > 0 ? '▲ up' : '▼ down'} ${Math.abs(ch)}` : ''}`; this.$.split!.classList.remove('off'); this.splitT = 3.4; } this.rank = s.rank;
+    }
+  }
+
+  update(r: Race, dt: number, scope: number, visible: boolean): void {
+    this.root.classList.toggle('hidden', !visible); if (!visible) return;
+    const a = r.player!, sh = a.shoot, k = this.save().keys, inSight = scope > 0.85 && (a.phase === 'shoot' || a.phase === 'setup'), st = r.standing(a), moved = a.nextCheckpoint > 1 && !Number.isNaN(st.gap), onSnow = !inSight && !['finished', 'setup', 'shoot', 'pack'].includes(a.phase);
+    this.text('pos', this.lesson ? '–' : moved ? String(st.rank) : '–'); this.text('gap', this.lesson ? 'Training' : moved ? `${gapText(st.gap)}  ·  bib ${a.bib}` : `Bib ${a.bib}`);
+    this.text('clock', a.phase === 'wait' ? `−${Math.ceil(a.startT - r.t)}` : clock(r.timeOf(a)));
+    this.text('lap', this.lesson ? '' : `Lap ${Math.min(a.lap + 1, T.race.laps)}/${T.race.laps}`);
+    this.text('pulse', String(Math.round(a.pulse))); const hot = a.pulse > 162; this.$.heart!.style.transform = `scale(${(1 + 0.3 * Math.exp(-a.heart * 6)).toFixed(3)})`;
+    this.text('aim', a.pulse < 128 ? 'Steady hands' : a.pulse < 148 ? 'Aim: slight shake' : a.pulse < 166 ? 'Aim: shaking' : 'Aim: shaking badly'); this.bar('pbar', (a.pulse - T.pulse.min) / (T.pulse.max - T.pulse.min), hot);
+    this.text('st', `${Math.round(a.stamina)}%`); this.bar('sbar', a.stamina / 100, a.stamina < 25); this.text('re', `${Math.round(a.reserve)}%`); this.bar('rbar', a.reserve / 100, a.reserve < 15);
+    this.show('drive', onSnow); this.show('energy', onSnow); this.show('stages', !this.lesson); this.show('five', inSight); this.show('windbox', inSight); this.show('holdbox', inSight); this.show('mapbox', !inSight || !this.lesson);
+    if (onSnow) {
+      this.effortEls.forEach((e, i) => { e.className = i === a.effort ? (i === 3 ? 'on hot' : 'on') : ''; });
+      const tuck = a.technique === 'tuck', period = T.ski.period[a.technique], p = a.stroke, off = p < 0.5 ? p : 1 - p;
+      // Two markers meet in the middle exactly on the beat.
+      const x = off * 50; this.$.m1!.style.left = `${50 - x * 2}%`; this.$.m2!.style.left = `${50 + x * 2}%`; this.$.zone!.style.width = `${((T.rhythm.window / period) * 200).toFixed(1)}%`; this.$.beat!.style.opacity = tuck || a.autoRhythm ? '.35' : '1';
+      if (a.lastPushScore !== this.lastScore || a.input.push) { this.lastScore = a.lastPushScore; }
+      if (a.lastPushScore >= 0) { this.beatT = 0.16; this.$.beat!.className = `beat ${a.lastPushScore > 0.3 ? 'good' : 'bad'}`; a.lastPushScore = -1; }
+      this.beatT -= dt; if (this.beatT < 0) this.$.beat!.className = 'beat';
+      this.text('tech', { offset: 'Offset skate', oneSkate: 'One-skate', twoSkate: 'Two-skate', tuck: 'Tuck' }[a.technique] + ` · rhythm ${Math.round(a.rhythm * 100)}%`); this.text('draft', a.drafting > 0.3 ? 'Drafting' : ''); this.text('speed', `${(a.v * 3.6).toFixed(0)} km/h`);
+    }
+    // Sight view.
+    this.$.scope!.style.opacity = clamp((scope - 0.55) / 0.35, 0, 1).toFixed(3);
+    if (scope > 0.5) { this.$.tube!.style.transform = `translate(${(-sh.swayX * 0.12).toFixed(1)}px,${((sh.swayY + sh.recoilY) * 0.16).toFixed(1)}px)`; this.flash = Math.max(0, this.flash - dt * 9); this.$.flash!.style.opacity = (this.flash * (this.save().reducedMotion ? 0.05 : 0.22)).toFixed(3); }
+    if (inSight) {
+      const w = r.wind; this.text('wind', `${Math.abs(w).toFixed(1)} m/s`); this.$.arrow!.style.transform = `scaleX(${w < 0 ? -1 : 1})`; this.$.arrow!.style.opacity = Math.abs(w) < 0.3 ? '.3' : '1';
+      const need = clamp(Math.round((-w * T.shoot.windDrift) / T.shoot.click), -8, 8); this.pips.forEach((e, i) => { const q = i - 8; e.className = `${q === 0 ? 'c ' : ''}${q === need ? 'need ' : ''}${q === sh.clicks ? 'on' : ''}`; });
+      this.text('windtip', need === sh.clicks ? 'Sight corrected' : `${keyName(need < sh.clicks ? k.clickLeft : k.clickRight)} × ${Math.abs(need - sh.clicks)} to correct`);
+      const left = 1 - sh.holdUsed / T.shoot.holdTime; this.bar('hbar', left, left < 0.3); this.text('holdtext', a.phase === 'setup' ? 'Get into position' : sh.bolt > 0 ? 'Working the bolt' : left <= 0 ? 'Out of breath: let go' : a.input.hold ? 'Holding breath' : 'Ready to shoot'); this.text('holdkeys', `${keyName(k.push)} hold breath   ·   click or ${keyName(k.fire)} shoot   ·   ${keyName(k.clickLeft)} / ${keyName(k.clickRight)} wind`);
+    }
+    // One message at a time, most urgent first.
+    let hint = '', warn = false; const L = r.course.length, toRange = r.course.rangeEntryS - a.s, safe = r.course.at(r.course.safe, a.s + 6);
+    if (a.crashT > 0) hint = ''; else if (a.phase === 'ski' && a.slip > 0.12) { hint = 'Losing the edge!'; warn = true; }
+    else if (a.phase === 'ski' && a.v > safe && a.s > 360 && a.s < 500) { hint = a.tucking ? 'Stand up! Sharp corner' : `Hold ${keyName(k.effortDown)} to brake`; warn = true; }
+    else if (this.lesson) hint = '';
+    else if (a.phase === 'ski' && a.lap < T.race.laps - 1 && toRange > 0 && toRange < 130) hint = `Range in ${Math.ceil(toRange / 10) * 10} m${a.effort > 1 ? '  ·  ease off to calm your pulse' : ''}`;
+    else if (a.phase === 'penalty') hint = `Penalty loop · ${a.penaltiesLeft} left`;
+    else if (a.stamina < T.energy.collapseAt && a.phase === 'ski') { hint = 'Exhausted'; warn = true; }
+    else if (a.phase === 'ski' && a.lap === T.race.laps - 1 && L - a.s < 170) hint = 'Finish straight: attack!';
+    if (hint !== this.hintText || warn !== this.$.hint!.classList.contains('warn')) { this.hintText = hint; this.$.hint!.textContent = hint; this.$.hint!.className = `hint${warn ? ' warn' : ''}`; }
+    this.splitT -= dt; if (this.splitT < 0) this.$.split!.classList.add('off');
+    const g = this.map; g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, MAP.w * 2, MAP.h * 2); g.drawImage(this.bg, 0, 0); g.setTransform(2, 0, 0, 2, 0, 0);
+    for (const o of r.athletes) if (o !== a && o.phase !== 'wait' && o.phase !== 'gone') this.dot(r, o.s, 2.6, '#10233f', '#fff'); this.dot(r, a.s, 5, '#ff5a1f', '#fff');
+  }
+  private dot(r: Race, s: number, rad: number, fill: string, edge: string): void { const c = r.course, g = this.map; g.beginPath(); g.arc(this.mx(c.at(c.x, s)), this.mz(c.at(c.z, s)), rad, 0, 6.3); g.fillStyle = fill; g.fill(); g.lineWidth = 1.4; g.strokeStyle = edge; g.stroke(); }
+}

@@ -37,7 +37,7 @@ export class Athlete {
   stamina = 100; reserve = 100; pulse: number = T.pulse.start; heart = 0; beats = 0;
   drafting = 0; tucking = false; braking = false; powder = false;
   phaseT = 0; penaltiesLeft = 0; penaltyP = 0; penaltiesTotal = 0; stagesDone = 0;
-  stageMisses: number[] = []; stageTimes: number[] = [];
+  stageMisses: number[] = []; stageTimes: number[] = []; stagePulse: number[] = [];
   splits: Float64Array; nextCheckpoint = 1; finishTime = NaN; crashes = 0; maxSpeed = 0;
   autoRhythm = false;
   /** day form: power multiplier, always 1 for the player */

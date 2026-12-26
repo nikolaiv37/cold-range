@@ -1,0 +1,45 @@
+// Captures fixed moments of the game. Usage: node scripts/shots.mjs [names...]   (dev server on port 5199)
+import { chromium } from '@playwright/test';
+const g = (page, f, ...a) => page.evaluate(([f, a]) => window.__game[f](...a), [f, a]);
+const skiTo = (lap, s, effort = 1, wait = 1200) => async (p) => { await g(p, 'start', { seed: 3 }); await g(p, 'skipTo', lap, s); await p.evaluate((e) => { window.__game.raw.input.effort = e; }, effort); await p.waitForTimeout(wait); };
+const stage = (n, then) => async (p) => { await g(p, 'start', { seed: 3 }); await g(p, 'skipToStage', n); await g(p, 'auto', 'patient'); await then(p); };
+const until = (p, phase, t = 25000) => p.waitForFunction((x) => window.__game.state().player.phase === x, phase, { timeout: t });
+const SCENES = {
+  menu: async (p) => { await p.waitForTimeout(1500); },
+  setup: async (p) => { await p.locator('[data-a=race]').click(); await p.waitForTimeout(500); },
+  settings: async (p) => { await p.locator('[data-a=settings]').click(); await p.waitForTimeout(500); },
+  start: async (p) => { await g(p, 'start', { seed: 3 }); await p.waitForTimeout(3000); },
+  flat: skiTo(1, 15, 2), climb: skiTo(1, 195, 2), top: skiTo(1, 288, 1),
+  tuck: async (p) => { await skiTo(1, 345, 1, 100)(p); await p.keyboard.down('ShiftLeft'); await p.waitForTimeout(4200); },
+  hairpin: skiTo(1, 440, 1, 1700), stadium: skiTo(1, 612, 2, 900), close: async (p) => { await skiTo(1, 90, 2, 200)(p); await p.keyboard.press('KeyC'); await p.waitForTimeout(900); },
+  heli: async (p) => { await skiTo(1, 455, 1, 200)(p); await p.keyboard.press('KeyC'); await p.keyboard.press('KeyC'); await p.waitForTimeout(900); },
+  crash: async (p) => { await skiTo(1, 455, 1, 50)(p); await p.evaluate(() => { const a = window.__game.raw.race.player; a.v = 15; }); await p.waitForTimeout(2300); },
+  mat: stage(1, async (p) => { await until(p, 'setup'); await p.waitForTimeout(1700); }),
+  prone: stage(1, async (p) => { await until(p, 'shoot'); await p.waitForTimeout(5500); }),
+  standing: stage(2, async (p) => { await until(p, 'setup'); await p.waitForTimeout(1300); }),
+  standsight: stage(2, async (p) => { await until(p, 'shoot'); await p.waitForTimeout(5500); }),
+  penalty: async (p) => { await g(p, 'start', { seed: 3 }); await g(p, 'skipTo', 1, 695); await p.evaluate(() => { const a = window.__game.raw.race.player; a.stagesDone = 1; a.penaltiesLeft = 2; }); await p.waitForTimeout(4500); },
+  tutorial: async (p) => { await g(p, 'tutorial'); await p.waitForTimeout(1500); },
+  finish: async (p) => { await g(p, 'start', { seed: 3 }); await g(p, 'skipTo', 3, 725); await p.waitForTimeout(5600); },
+  results: async (p) => { await g(p, 'start', { seed: 3 }); await g(p, 'auto', 'patient'); await g(p, 'simulate', 400); await p.waitForTimeout(9500); },
+  low: async (p) => { await p.evaluate(() => { const s = window.__game.raw; s.save.quality = 'low'; s.view.setQuality('low'); }); await skiTo(1, 195, 2)(p); },
+  high: async (p) => { await p.evaluate(() => { const s = window.__game.raw; s.save.quality = 'high'; s.view.setQuality('high'); }); await skiTo(1, 195, 2)(p); },
+};
+const names = process.argv.slice(2).length ? process.argv.slice(2) : Object.keys(SCENES);
+const size = (process.env.SIZE ?? '1440x900').split('x').map(Number);
+const b = await chromium.launch({ channel: 'chrome', args: ['--use-angle=metal', '--enable-gpu', '--ignore-gpu-blocklist', '--mute-audio'] });
+const queue = [...names];
+// One page per worker, reused: loading the world is the slow part.
+await Promise.all(Array.from({ length: Math.min(3, names.length) }, async () => {
+  const p = await b.newPage({ viewport: { width: size[0], height: size[1] } }); let errs = [];
+  p.on('console', (m) => { if (m.type() === 'error' || m.type() === 'warning') errs.push(m.text().slice(0, 600)); }); p.on('pageerror', (e) => errs.push(String(e)));
+  await p.goto('http://localhost:5199/'); await p.waitForFunction(() => window.__game?.raw?.race, null, { timeout: 20000 });
+  for (let n = queue.shift(); n; n = queue.shift()) {
+    try {
+      await p.evaluate(() => { const r = window.__game.raw; r.view.mode = 'chase'; if (r.save.quality !== 'medium') { r.save.quality = 'medium'; r.view.setQuality('medium'); } r.toMenu(); });
+      await SCENES[n](p); await p.screenshot({ path: `shots/${n}.png` }); await p.keyboard.up('ShiftLeft');
+      const s = await g(p, 'state'); console.log(n, JSON.stringify(s.stats), s.player ? `${s.player.phase} s${s.player.s.toFixed(0)} v${s.player.v.toFixed(1)} bpm${s.player.pulse.toFixed(0)}` : '', [...new Set(errs)].slice(0, 3).join(' | ')); errs = [];
+    } catch (e) { console.log(n, 'FAILED', String(e).slice(0, 300), errs.slice(0, 3).join(' | ')); errs = []; }
+  }
+}));
+await b.close();
