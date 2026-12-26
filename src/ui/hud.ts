@@ -3,6 +3,7 @@ import { keyName, type Save } from '../data/store';
 import { EFFORT_NAMES, T } from '../data/tuning';
 import { flagUrl } from '../render/flags';
 import { clamp } from '../sim/math';
+import type { Athlete } from '../sim/athlete';
 import type { Race, RaceEvent } from '../sim/race';
 
 export function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = '', html = ''): HTMLElementTagNameMap[K] { const e = document.createElement(tag); if (cls) e.className = cls; if (html) e.innerHTML = html; return e; }
@@ -10,6 +11,16 @@ export const esc = (s: string): string => s.replace(/[&<>"]/g, (c) => ({ '&': '&
 export function clock(t: number, dec = 1): string { const m = Math.floor(t / 60), s = t - m * 60; return `${m}:${s.toFixed(dec).padStart(dec ? 3 + dec : 2, '0')}`; }
 export const gapText = (g: number): string => (g <= 0 ? 'Leader' : `+${g.toFixed(1)}`);
 export const ordinal = (n: number): string => (n % 10 === 1 && n % 100 !== 11 ? 'st' : n % 10 === 2 && n % 100 !== 12 ? 'nd' : n % 10 === 3 && n % 100 !== 13 ? 'rd' : 'th');
+
+/** Clumps of snow thrown on the lens: many small lumps per clump, so that no edge is a clean circle. */
+function lensSnow(): string {
+  const c = document.createElement('canvas'), w = (c.width = 960), h = (c.height = 600), g = c.getContext('2d')!; let s = 5; const r = (): number => (s = (s * 16807) % 2147483647) / 2147483647;
+  for (let i = 0; i < 46; i++) {
+    const a = r() * 6.28, out = 0.5 + r() * 0.75, cx = w / 2 + Math.cos(a) * w * 0.5 * out, cy = h / 2 + Math.sin(a) * h * 0.52 * out, size = 8 + r() * r() * 62, dir = Math.atan2(cy - h / 2, cx - w / 2);
+    for (let k = 0; k < 60; k++) { const q = r() * 6.28, d = Math.sqrt(r()) * size, far = r() < 0.25 ? 1.7 : 1, x = cx + Math.cos(q) * d * far + Math.cos(dir) * d * 0.5, y = cy + Math.sin(q) * d * far * 0.8 + Math.sin(dir) * d * 0.5, rad = (1 - (d / size) * 0.75) * size * 0.3 * r() + 1.2; g.fillStyle = `rgba(${226 + r() * 28},${236 + r() * 18},255,${0.55 + r() * 0.45})`; g.beginPath(); for (let v = 0; v < 7; v++) { const e = (v / 7) * 6.28, m = rad * (0.7 + r() * 0.6); g.lineTo(x + Math.cos(e) * m, y + Math.sin(e) * m); } g.fill(); }
+  }
+  return c.toDataURL();
+}
 
 const MAP = { w: 210, h: 150, pad: 14 };
 
@@ -34,11 +45,12 @@ export class Hud {
       <div class="plate five" data-k="five">${'<i></i>'.repeat(5)}</div>
       <div class="plate windbox num" data-k="windbox"><div class="arrow"><svg viewBox="0 0 74 20" data-k="arrow"><path fill="currentColor" d="M0 8h54V1l20 9-20 9v-7H0z"/></svg><span data-k="wind"></span></div><div class="pips">${'<i></i>'.repeat(17)}</div><div style="margin-top:8px;color:var(--dim)" data-k="windtip"></div></div>
       <div class="plate holdbox" data-k="holdbox"><span data-k="holdtext"></span><div class="bar" data-k="hbar"><i></i></div><div class="keys2" data-k="holdkeys"></div></div>
-      <div class="hint" data-k="hint"></div><div class="call" data-k="call"></div>
+      <div class="fx" data-k="fx"></div><div class="hint" data-k="hint"></div><div class="call" data-k="call"><span data-k="calltext"></span><small data-k="callsub"></small></div>
+      <div class="pass" data-k="pass"></div><div class="replay hidden" data-k="replay"><b>Replay</b><span data-k="replaytext"></span></div>
       <div class="plate lesson hidden" data-k="lesson"></div><div class="plate perf hidden" data-k="perf"></div>`;
     this.root.querySelectorAll<HTMLElement>('[data-k]').forEach((e) => { this.$[e.dataset.k!] = e; });
     this.dots = [...this.root.querySelectorAll<HTMLElement>('.dot')]; this.five = [...this.$.five!.querySelectorAll('i')]; this.pips = [...this.$.windbox!.querySelectorAll<HTMLElement>('.pips i')]; this.effortEls = [...this.root.querySelectorAll<HTMLElement>('.efforts b')];
-    this.map = (this.$.map as HTMLCanvasElement).getContext('2d')!; parent.append(this.root);
+    this.map = (this.$.map as HTMLCanvasElement).getContext('2d')!; parent.append(this.root); this.root.style.setProperty('--snow', `url(${lensSnow()})`);
   }
   private text(k: string, v: string): void { const e = this.$[k]!; if (this.cache.get(e) !== v) { this.cache.set(e, v); e.textContent = v; } }
   private show(k: string, on: boolean): void { this.$[k]!.classList.toggle('hidden', !on); }
@@ -46,7 +58,7 @@ export class Hud {
 
   setRace(r: Race): void {
     const a = r.player!, c = r.course; (this.$.flag as HTMLImageElement).src = flagUrl(countryByCode(a.country)); this.text('name', a.name);
-    this.dots.forEach((d) => (d.className = 'dot')); this.five.forEach((d) => (d.className = '')); this.rank = 0; this.splitT = 0; this.$.split!.classList.add('off'); this.lastScore = -1; this.$.call!.classList.remove('show'); this.$.call!.textContent = '';
+    this.dots.forEach((d) => (d.className = 'dot')); this.five.forEach((d) => (d.className = '')); this.rank = 0; this.splitT = 0; this.$.split!.classList.add('off'); this.lastScore = -1; this.$.call!.classList.remove('show'); this.$.calltext!.textContent = this.$.callsub!.textContent = ''; this.$.pass!.className = 'pass'; this.$.fx!.className = 'fx'; this.replay(null);
     const xs = Math.min(...c.x), xe = Math.max(...c.x), zs = Math.min(...c.z), ze = Math.max(...c.z), k = Math.min((MAP.w - MAP.pad * 2) / (xe - xs), (MAP.h - MAP.pad * 2) / (ze - zs));
     this.mx = (x) => MAP.pad + (x - xs) * k; this.mz = (z) => MAP.pad + (z - zs) * k;
     this.bg = document.createElement('canvas'); this.bg.width = MAP.w * 2; this.bg.height = MAP.h * 2; const g = this.bg.getContext('2d')!; g.scale(2, 2); g.lineCap = 'round';
@@ -54,17 +66,27 @@ export class Hud {
     for (let i = 0; i < c.n; i += 3) { g.beginPath(); g.strokeStyle = c.slope[i]! > 0.03 ? '#ffffff' : c.slope[i]! < -0.035 ? '#5b82b8' : '#9fb1ca'; g.lineWidth = c.slope[i]! > 0.03 ? 5 : 3.5; g.moveTo(this.mx(c.x[i]!), this.mz(c.z[i]!)); const j = (i + 3) % c.n; g.lineTo(this.mx(c.x[j]!), this.mz(c.z[j]!)); g.stroke(); }
     g.fillStyle = '#ff5a1f'; g.fillRect(this.mx(c.x[0]!) - 1.5, this.mz(c.z[0]!) - 6, 3, 12);
   }
-  call(text: string): void { const e = this.$.call!; e.textContent = text; e.classList.remove('show'); void e.offsetWidth; e.classList.add('show'); }
+  /** Big words in the middle. kind changes how they look and move. */
+  call(text: string, sub = '', kind = ''): void { const e = this.$.call!; this.$.calltext!.textContent = text; this.$.callsub!.textContent = sub; e.className = `call ${kind}`; void e.offsetWidth; e.classList.add('show'); }
+  /** Full-picture reaction: miss, clean, crash or photo. */
+  react(kind: 'miss' | 'clean' | 'crash' | 'photo'): void { if (this.save().reducedMotion && kind === 'photo') return; const e = this.$.fx!; e.className = 'fx'; void e.offsetWidth; e.className = `fx ${kind}`; }
+  private passed(name: string, up: boolean): void { const e = this.$.pass!; e.className = 'pass'; e.innerHTML = `<i>${up ? '▲' : '▼'}</i>${up ? 'Passed' : 'Passed by'} <b>${esc(name)}</b>`; void e.offsetWidth; e.className = `pass show ${up ? 'up' : 'down'}`; }
+  replay(text: string | null): void { this.show('replay', text !== null); this.root.classList.toggle('watching', text !== null); if (text !== null) this.text('replaytext', text); }
+  private missReason(a: Athlete): string {
+    const s = a.shoot, side = s.causeX > 0 ? 'right' : 'left', high = s.causeY > 0 ? 'high' : 'low';
+    if (s.cause === 'wind') return `Wind carried it ${side}`; if (s.cause === 'recoil') return 'Too soon: the recoil had not settled'; if (s.cause === 'heart') return 'Heartbeat kick'; if (s.cause === 'breath') return 'Breath held too long';
+    return `Aimed ${Math.abs(s.causeX) > Math.abs(s.causeY) ? side : high}`;
+  }
   setLesson(html: string | null, progress = 0): void { this.lesson = html !== null; this.show('lesson', html !== null); if (html !== null) { const e = this.$.lesson!; if (this.cache.get(e) !== html) { this.cache.set(e, html); e.innerHTML = `${html}<div class="bar hot"><i></i></div><span class="skip">Esc to leave</span>`; } (e.querySelector('.bar i') as HTMLElement).style.transform = `scaleX(${progress})`; } }
   perf(text: string | null): void { this.show('perf', text !== null); if (text !== null) this.text('perf', text); }
 
   event(e: RaceEvent, r: Race): void {
     const a = r.player!; if (e.id !== a.id) return;
-    if (e.type === 'shot') { const n = e.value! - 1, cls = e.hit ? 'hit' : 'miss'; this.five[n]!.className = cls; this.dots[a.shoot.stage * 5 + n]!.className = `dot ${cls}`; this.flash = 1; if (!e.hit && !this.lesson) this.call('Miss'); }
+    if (e.type === 'shot') { const n = e.value! - 1, cls = e.hit ? 'hit' : 'miss'; this.five[n]!.className = cls; this.dots[a.shoot.stage * 5 + n]!.className = `dot ${cls}`; this.flash = 1; if (!e.hit) { this.call('Miss', this.missReason(a), 'small'); this.react('miss'); } }
     else if (e.type === 'start' && !this.lesson) this.call('Go!');
     else if (e.type === 'stageStart') this.five.forEach((d) => (d.className = ''));
-    else if (e.type === 'stageDone') this.call(e.value === 0 ? 'Clean!' : `${e.value} penalty loop${e.value === 1 ? '' : 's'}`);
-    else if (e.type === 'crash') this.call('Crash!'); else if (e.type === 'lap' && !this.lesson) this.call(e.value === T.race.laps - 1 ? 'Final lap' : `Lap ${e.value! + 1}`);
+    else if (e.type === 'stageDone') { if (e.value === 0) { this.call('Clean!', 'Five from five', 'clean'); this.react('clean'); } else this.call(`${e.value} penalty loop${e.value === 1 ? '' : 's'}`); }
+    else if (e.type === 'crash') { this.call('Crash!', '', 'fall'); this.react('crash'); } else if ((e.type === 'overtake' || e.type === 'overtaken') && !this.lesson) this.passed(r.athletes[e.value!]!.name, e.type === 'overtake'); else if (e.type === 'lap' && !this.lesson) this.call(e.value === T.race.laps - 1 ? 'Final lap' : `Lap ${e.value! + 1}`);
     else if (e.type === 'finish') this.call('Finish');
     else if (e.type === 'split' && !this.lesson) {
       const s = r.standing(a); if (s.of > 1) { const ch = this.rank ? this.rank - s.rank : 0; this.$.split!.innerHTML = `<b>${s.rank}${ordinal(s.rank)}</b>${s.gap <= 0 ? 'fastest so far' : `+${s.gap.toFixed(1)} s`}${ch ? `<br>${ch > 0 ? '▲ up' : '▼ down'} ${Math.abs(ch)}` : ''}`; this.$.split!.classList.remove('off'); this.splitT = 3.4; } this.rank = s.rank;
@@ -98,7 +120,7 @@ export class Hud {
       const w = r.wind; this.text('wind', `${Math.abs(w).toFixed(1)} m/s`); this.$.arrow!.style.transform = `scaleX(${w < 0 ? -1 : 1})`; this.$.arrow!.style.opacity = Math.abs(w) < 0.3 ? '.3' : '1';
       const need = clamp(Math.round((-w * T.shoot.windDrift) / T.shoot.click), -8, 8); this.pips.forEach((e, i) => { const q = i - 8; e.className = `${q === 0 ? 'c ' : ''}${q === need ? 'need ' : ''}${q === sh.clicks ? 'on' : ''}`; });
       this.text('windtip', need === sh.clicks ? 'Sight corrected' : `${keyName(need < sh.clicks ? k.clickLeft : k.clickRight)} × ${Math.abs(need - sh.clicks)} to correct`);
-      const left = 1 - sh.holdUsed / T.shoot.holdTime; this.bar('hbar', left, left < 0.3); this.text('holdtext', a.phase === 'setup' ? 'Get into position' : sh.bolt > 0 ? 'Working the bolt' : left <= 0 ? 'Out of breath: let go' : a.input.hold ? 'Holding breath' : 'Ready to shoot'); this.text('holdkeys', `${keyName(k.push)} hold breath   ·   click or ${keyName(k.fire)} shoot   ·   ${keyName(k.clickLeft)} / ${keyName(k.clickRight)} wind`);
+      const left = 1 - sh.holdUsed / T.shoot.holdTime; this.bar('hbar', left, left < 0.3); this.text('holdtext', a.phase === 'setup' ? 'Take aim' : sh.bolt > 0 ? 'Working the bolt' : left <= 0 ? 'Out of breath: let go' : a.input.hold ? 'Holding breath' : sh.shots === 4 ? 'Last shot' : 'Ready to shoot'); this.text('holdkeys', `${keyName(k.push)} hold breath   ·   click or ${keyName(k.fire)} shoot   ·   ${keyName(k.clickLeft)} / ${keyName(k.clickRight)} wind`);
     }
     // One message at a time, most urgent first.
     let hint = '', warn = false; const L = r.course.length, toRange = r.course.rangeEntryS - a.s, safe = r.course.at(r.course.safe, a.s + 6);

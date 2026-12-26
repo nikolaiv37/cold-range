@@ -3,6 +3,7 @@ import { GameAudio } from './audio/audio';
 import { load, store, defaults, type Save } from './data/store';
 import { T, type Difficulty } from './data/tuning';
 import { Input } from './input/input';
+import { Replay } from './render/replay';
 import { CAMERA_MODES, View } from './render/view';
 import { Brain, STYLES } from './sim/ai';
 import { Course } from './sim/course';
@@ -14,13 +15,16 @@ import { Tutorial } from './ui/tutorial';
 type State = 'menu' | 'race' | 'paused' | 'results' | 'tutorial' | 'done';
 const FLOW = {
   leadIn: 6, // s of waiting shown before the player starts
-  afterFinish: 6.5, // s of celebration before the results
+  snap: 1.4, // ms around one step in which a frame counts as exactly one step
   catchUp: 150, // simulation steps per frame while the table fills
 };
 
 class Game {
   save: Save = defaults(); state: State = 'menu'; race!: Race; seed = 1; tutorial: Tutorial | null = null; newBest = false; auto: Brain | null = null; timeScale = 1;
   readonly course = new Course(); readonly view: View; readonly input: Input; readonly audio = new GameAudio(); readonly hud: Hud; readonly menus: Menus;
+  /** live tuning panel, development builds only */
+  tuner: { toggle: () => void } | null = null;
+  readonly replay = new Replay(); private ramp = 1; private freeze = 0; private watched = false; private crossT = 0; private photo = '';
   private acc = 0; private last = 0; private resume: State = 'race'; private finishT = 0; private beep = 0; private perfOn = false; private frames: number[] = []; private saveT = 0; private filled = false; private simMs = 0; private lockedOnce = false; private pausedAt = 0;
 
   constructor() {
@@ -31,7 +35,7 @@ class Game {
     this.input.onKey = (c) => this.key(c);
     document.addEventListener('pointerlockchange', () => { if (document.pointerLockElement) this.lockedOnce = true; else if (this.lockedOnce && this.playing) { this.lockedOnce = false; this.pause(); } });
     document.addEventListener('visibilitychange', () => { if (document.hidden && this.playing) this.pause(); });
-    canvas.addEventListener('pointerdown', () => { if (this.playing) this.input.lock(true); });
+    canvas.addEventListener('pointerdown', () => { if (this.replay.race) this.endReplay(); if (this.playing) this.input.lock(true); });
   }
   private newSeed(): number { return (Math.random() * 1e9) | 0; }
   get playing(): boolean { return this.state === 'race' || this.state === 'tutorial'; }
@@ -42,7 +46,7 @@ class Game {
     if (this.view.quality !== s.quality) this.view.setQuality(s.quality); if (this.race?.player && this.state !== 'menu' && !this.tutorial) this.race.player.autoRhythm = s.autoRhythm;
     if (!first) { clearTimeout(this.saveT); this.saveT = window.setTimeout(() => void store(this.save), 250); }
   }
-  private setRace(r: Race): void { this.race = r; this.view.setRace(r); if (r.player) this.hud.setRace(r); this.input.reset(); this.acc = 0; this.finishT = 0; this.beep = 0; this.filled = false; this.newBest = false; this.auto = null; this.hud.setLesson(null); }
+  private setRace(r: Race): void { this.race = r; this.view.setRace(r); if (r.player) this.hud.setRace(r); this.input.reset(); this.replay.start(r); this.hud.replay(null); this.freeze = 0; this.ramp = 1; this.watched = false; this.photo = ''; this.acc = 0; this.finishT = 0; this.beep = 0; this.filled = false; this.newBest = false; this.auto = null; this.hud.setLesson(null); }
 
   toMenu(): void {
     this.state = 'menu'; this.tutorial = null; this.input.enabled = false; this.input.lock(false); this.audio.suspend(false);
@@ -61,12 +65,21 @@ class Game {
   }
   private begin(st: State): void { this.menus.close(); this.state = st; this.input.enabled = true; this.audio.suspend(false); this.lockedOnce = false; (document.activeElement as HTMLElement | null)?.blur?.(); this.input.lock(true); }
   pause(): void { if (!this.playing) return; this.resume = this.state; this.state = 'paused'; this.input.enabled = false; this.input.lock(false); this.audio.suspend(true); this.pausedAt = performance.now(); this.menus.pause(this.tutorial !== null); }
-  unpause(): void { if (this.state !== 'paused') return; this.audio.suspend(false); this.menus.close(); this.state = this.resume; this.input.enabled = true; this.lockedOnce = false; this.input.lock(true); }
+  unpause(): void { if (this.state !== 'paused') return; this.audio.suspend(false); this.menus.close(); this.state = this.resume; this.input.flush(); this.input.enabled = true; this.ramp = 0; this.lockedOnce = false; this.input.lock(true); }
 
   private key(c: string): void {
+    if (c === 'F4' && this.tuner) { this.lockedOnce = false; this.tuner.toggle(); return; }
     if (c === 'F3') { this.perfOn = !this.perfOn; if (!this.perfOn) this.hud.perf(null); return; }
     if (c === 'Escape') { if (this.playing) this.pause(); else if (performance.now() - this.pausedAt > 250) this.menus.escape(); return; }
+    if (this.replay.race) { this.endReplay(); return; }
     if (this.playing && c === this.save.keys.camera) { const v = this.view; v.mode = CAMERA_MODES[(CAMERA_MODES.indexOf(v.mode) + 1) % CAMERA_MODES.length]!; v.cut(); }
+  }
+  private endReplay(): void { this.replay.stop(); this.hud.replay(null); this.view.cut(); this.showResults(); }
+  /** The closest finisher so far, if the gap is small enough to need a photograph. */
+  private photoFinish(): string {
+    const r = this.race, a = r.player!; let best = Infinity, who = '';
+    for (const o of r.athletes) { if (o === a || Number.isNaN(o.finishTime)) continue; const g = a.finishTime - o.finishTime; if (Math.abs(g) < Math.abs(best)) { best = g; who = o.name; } }
+    return Math.abs(best) < T.feel.photoGap ? `${Math.abs(best).toFixed(2)} s ${best < 0 ? 'ahead of' : 'behind'} ${who}` : '';
   }
   private showResults(): void { this.state = 'results'; this.input.enabled = false; this.input.lock(false); this.menus.results(this.race, this.newBest); }
   private finished(): void {
@@ -80,11 +93,13 @@ class Game {
     for (const e of r.events) {
       const o = r.athletes[e.id]!, me = o === r.player;
       if (e.type === 'stageStart') for (let i = 0; i < 5; i++) w.setTarget(o.shoot.lane, i, false);
-      else if (e.type === 'shot') { this.view.athletes.kick(e.id); if (e.hit) { for (let i = 0; i < 5; i++) w.setTarget(o.shoot.lane, i, o.shoot.down[i]!); if (me) w.cheer.value = Math.min(1.6, w.cheer.value + 0.6); } }
+      else if (e.type === 'shot') { this.view.athletes.kick(e.id); if (e.hit) { for (let i = 0; i < 5; i++) w.setTarget(o.shoot.lane, i, o.shoot.down[i]!); if (me) w.cheer.value = Math.min(1.6, Math.max(0, w.cheer.value) + 0.6); } else if (me) this.view.dull = 1; if (me) this.view.world.impact(o.shoot.lane, e.value! - 1, o.shoot.impactX, o.shoot.impactY, !!e.hit); }
       else if (e.type === 'crash') { const p = this.course.point(o.s, o.d, { x: 0, y: 0, z: 0, tx: 1, tz: 0, slope: 0 }); this.view.effects.burst(p.x, p.y, p.z, p.tx, p.tz, 3.4, 70); if (me) this.view.shake = 2.2; }
-      else if (e.type === 'finish') { if (me) { w.cheer.value = 1.8; this.finished(); } else if (r.standing(o).rank === 1) this.view.athletes.cheer(o.id); }
-      else if (e.type === 'stageDone' && me && e.value === 0) w.cheer.value = 1.8;
+      else if ((e.type === 'overtake' || e.type === 'overtaken') && me) this.view.surge(e.type === 'overtake' ? 7 : 0);
+      else if (e.type === 'finish') { if (me) { w.cheer.value = 1.8; this.crossT = r.t; this.photo = this.photoFinish(); if (this.photo) this.freeze = T.feel.photoFreeze; this.finished(); } else if (r.standing(o).rank === 1) this.view.athletes.cheer(o.id); }
+      else if (e.type === 'stageDone' && me && e.value === 0) { w.cheer.value = 1.8; this.view.glow = 1; }
       this.audio.event(e, r); if (r.player) this.hud.event(e, r);
+      if (e.type === 'finish' && me && this.photo) { this.hud.call('Photo finish', this.photo); this.hud.react('photo'); this.audio.photo(); }
     }
     r.events.length = 0;
   }
@@ -92,34 +107,38 @@ class Game {
   step(): void {
     const r = this.race, a = r.player;
     if (a && this.playing) { if (this.auto) { this.input.apply(a, T.sim.dt); this.drive(); } else this.input.apply(a, T.sim.dt); }
-    const pushed = a?.input.push; r.step(); if (a && this.tutorial && pushed && a.lastPushScore >= 0) this.tutorial.push(a.lastPushScore);
+    const pushed = a?.input.push; r.step(); if (a) this.replay.record(r); if (a && this.tutorial && pushed && a.lastPushScore >= 0) this.tutorial.push(a.lastPushScore);
   }
   /** Automated player for tests: uses the same controls as a human. */
   private drive(): void {
     const b = this.auto!, r = this.race, a = r.player!, i = a.input; i.push = false; i.fire = false; i.aimX = i.aimY = 0; i.clicks = 0;
-    if (a.phase === 'ski' || a.phase === 'approach' || a.phase === 'leave' || a.phase === 'penalty') b.ski(r); else if (a.phase === 'setup') { i.effort = 0; b.enterStage(r); } else if (a.phase === 'shoot') b.shoot(r, T.sim.dt);
+    if (a.phase === 'ski' || a.phase === 'approach' || a.phase === 'leave' || a.phase === 'penalty') b.ski(r); else if (a.phase === 'setup') { i.effort = 0; if (a.shoot.t === 0) b.enterStage(r); else { b.shoot(r, T.sim.dt); i.fire = false; } } else if (a.phase === 'shoot') b.shoot(r, T.sim.dt);
     this.input.effort = Math.round(i.effort);
   }
   setAuto(style: keyof typeof STYLES | null): void { this.auto = style ? new Brain(STYLES[style], style, 'hard', this.race.player!) : null; }
 
   private frame = (now: number): void => {
-    requestAnimationFrame(this.frame); const ms = now - this.last; this.last = now; const dt = Math.min(0.1, ms / 1000), r = this.race, a = r.player, t0 = performance.now();
+    requestAnimationFrame(this.frame); const ms = now - this.last; this.last = now; 
+    // A display that runs at 60 Hz gets exactly one step per picture. Tiny timer errors would otherwise show as stutter.
+    let dt = Math.min(0.1, ms / 1000); if (Math.abs(ms - 1000 * T.sim.dt) < FLOW.snap) dt = T.sim.dt; const r = this.race, a = r.player, t0 = performance.now();
     if (this.playing || this.state === 'menu') {
-      this.acc += dt * this.timeScale; const max = T.sim.maxStepsPerFrame * Math.max(1, this.timeScale); let n = 0;
-      while (this.acc >= T.sim.dt && n < max) { this.step(); this.acc -= T.sim.dt; n++; } if (n >= max) this.acc = 0;
+      if (this.ramp < 1) this.ramp = Math.min(1, this.ramp + dt / T.feel.resume); if (this.freeze > 0) this.freeze -= dt * this.timeScale;
+      this.acc += this.freeze > 0 ? 0 : dt * this.timeScale * (this.ramp < 1 ? 0.15 + 0.85 * this.ramp * this.ramp : 1); const max = T.sim.maxStepsPerFrame * Math.max(1, this.timeScale); let n = 0;
+      while (this.acc >= T.sim.dt - 1e-7 && n < max) { this.step(); this.acc -= T.sim.dt; n++; } if (n >= max) this.acc = 0;
       if (this.state === 'menu' && r.over) this.toMenu();
     }
     if (this.state === 'race' && a) {
       const w = a.startT - r.t; if (a.phase === 'wait' && w <= 5 && Math.ceil(w) !== this.beep) { this.beep = Math.ceil(w); this.audio.ui('beep'); this.hud.call(String(this.beep)); }
-      if (a.phase === 'finished') { this.finishT += dt * this.timeScale; if (this.finishT > FLOW.afterFinish) this.showResults(); }
+      if (a.phase === 'finished') { this.finishT += dt * this.timeScale; if (!this.watched && this.finishT > T.feel.celebrate) { this.watched = true; if (this.replay.open(r, this.crossT)) { this.view.cut(); this.hud.replay(`${this.photo ? `${this.photo}  ·  ` : ''}Press any key to skip`); } else this.showResults(); } }
     }
     if (this.state === 'results' && a) { if (!r.over) { r.recordEvents = false; for (let i = 0; i < FLOW.catchUp && !r.over; i++) r.step(); this.menus.tick(r, dt, this.newBest); } else if (!this.filled) { this.filled = true; const b = this.save.best[r.options.difficulty]; if (this.newBest && b) { b.rank = r.results().find((x) => x.isPlayer)!.rank; void store(this.save); } this.menus.tick(r, dt, this.newBest, true); } }
     this.simMs += (performance.now() - t0 - this.simMs) * 0.05;
     if (this.tutorial && this.state === 'tutorial') { const l = this.tutorial.update(dt); this.hud.setLesson(l.html, l.progress); if (this.tutorial.done) { this.hud.setLesson(null); this.save.tutorialDone = true; void store(this.save); this.state = 'done'; this.input.enabled = false; this.input.lock(false); this.menus.tutorialDone(); } }
     this.events();
-    const frozen = this.state === 'paused' || this.state === 'done', alpha = frozen ? 1 : this.acc / T.sim.dt;
-    this.view.update(frozen ? 0 : dt, alpha, this.state === 'menu', ms, frozen);
-    this.audio.update(r, dt, this.view.scope, this.state === 'menu' || this.state === 'results' || this.state === 'done');
+    const film = this.playing ? this.replay.race : null; let filmDt = 0; if (film) { filmDt = this.replay.play(dt * this.timeScale); if (filmDt < 0) this.endReplay(); }
+    const frozen = this.state === 'paused' || this.state === 'done' || this.freeze > 0, alpha = frozen ? 1 : this.acc / T.sim.dt;
+    this.view.update(frozen ? 0 : filmDt > 0 ? filmDt : dt, alpha, this.state === 'menu', ms, frozen, this.replay.race);
+    this.audio.update(r, dt, this.view.scope, this.view.hush, this.state === 'menu' || this.state === 'results' || this.state === 'done');
     if (a) this.hud.update(r, dt, this.view.scope, this.playing || this.state === 'paused'); else this.hud.root.classList.add('hidden');
     if (this.perfOn) this.perf(ms);
   };
@@ -133,6 +152,7 @@ const game = new Game();
 void game.init();
 
 if (import.meta.env.DEV) {
+  void import('./ui/tuner').then((m) => { const t = new m.Tuner(document.getElementById('ui')!, () => game.input.lock(false)); game.tuner = t; });
   const me = (): NonNullable<Race['player']> => game.race.player!;
   (window as unknown as { __game: unknown }).__game = {
     raw: game,

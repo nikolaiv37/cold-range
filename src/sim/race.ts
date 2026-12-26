@@ -6,7 +6,7 @@ import { ATTR_KEYS, Athlete, equalAttributes, type Attributes } from './athlete'
 import { Course } from './course';
 import { clamp } from './math';
 import { hashSeed, Rng } from './rng';
-import { beginStage, misses, stepShooting } from './shooting';
+import { beginStage, misses, moveSight, stepShooting } from './shooting';
 import { stepBody, stepSkiing } from './skiing';
 
 export type RaceEventType = 'start' | 'shot' | 'stageStart' | 'stageDone' | 'split' | 'crash' | 'overtake' | 'overtaken' | 'penalty' | 'penaltyDone' | 'finish' | 'lap';
@@ -40,6 +40,8 @@ export class Race {
   /** set to hold the wind still, for the tutorial and tests */
   fixedWind: number | null = null;
   player: Athlete | null = null;
+  /** which side of the player each rival was last seen on: 1 in front, -1 behind, 0 not near */
+  private readonly side = new Int8Array(T.race.field);
   private gust = 0; private windBase: number; private rng: Rng;
   private order: Athlete[] = [];
   private penaltyOrder: Athlete[] = [];
@@ -137,7 +139,16 @@ export class Race {
       case 'setup':
         a.phaseT += dt;
         stepBody(a, dt, 0, false, a.shoot.standing ? 1 : 0);
-        if (a.phaseT >= this.handling(a, T.shoot.setup)) { a.phase = 'shoot'; a.phaseT = 0; brain?.enterStage(this); }
+        {
+          const st = a.shoot, left = this.handling(a, T.shoot.setup) - a.phaseT;
+          // The sight is live before the first shot, so nobody waits in front of a frozen picture.
+          if (left <= T.shoot.sightLead) {
+            if (st.t === 0) { st.t = -left; brain?.enterStage(this); }
+            brain?.shoot(this, dt); a.input.fire = false;
+            moveSight(a, dt, this.wind, st.stage === this.stages - 1);
+          }
+          if (left <= 0) { a.phase = 'shoot'; a.phaseT = 0; }
+        }
         return;
       case 'shoot': {
         a.phaseT += dt;
@@ -253,6 +264,7 @@ export class Race {
     }
     for (let i = 1; i < o.length; i++) { const x = o[i]!; let j = i - 1; while (j >= 0 && o[j]!.s > x.s) { o[j + 1] = o[j]!; j--; } o[j + 1] = x; }
     const n = o.length;
+    if (this.player) this.passes(this.player);
     for (let i = 0; i < n; i++) {
       const b = o[i]!;
       for (let q = 1; q < n; q++) {
@@ -268,6 +280,20 @@ export class Race {
       if (b === f) continue;
       let gap = (f.penaltyP - b.penaltyP) % T.course.penaltyLength; if (gap < 0) gap += T.course.penaltyLength;
       if (gap < T.ski.bodyLength && (gap > 0 || b.id > f.id) && Math.abs(f.d - b.d) < T.ski.bodyWidth) { b.v = Math.min(b.v, f.v * 0.98); this.separate(b, f, gap, f.d - b.d, true); }
+    }
+  }
+
+  /** Reports when the player passes somebody on the snow, or is passed. */
+  private passes(p: Athlete): void {
+    const L = this.course.length, near = p.phase === 'ski';
+    for (const o of this.athletes) {
+      if (o === p) continue;
+      let gap = o.s - p.s; if (gap > L / 2) gap -= L; else if (gap < -L / 2) gap += L;
+      if (!near || o.phase !== 'ski' || Math.abs(gap) > 30) { this.side[o.id] = 0; continue; }
+      if (Math.abs(gap) < T.race.passGap) continue;
+      const now = gap > 0 ? 1 : -1, was = this.side[o.id]!;
+      if (was !== 0 && was !== now) this.emit({ type: now < 0 ? 'overtake' : 'overtaken', id: p.id, value: o.id });
+      this.side[o.id] = now;
     }
   }
 

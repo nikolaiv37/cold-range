@@ -21,11 +21,11 @@ export class Input {
   constructor(private canvas: HTMLElement, private save: () => Save) {
     window.addEventListener('keydown', (e) => {
       if (this.capture?.(e.code)) { e.preventDefault(); return; }
-      const typing = e.target instanceof HTMLInputElement && e.target.type === 'text';
+      const typing = e.target instanceof HTMLInputElement && (e.target.type === 'text' || e.target.closest('.tuner') !== null);
       if (typing || e.metaKey) return;
-      if (e.code === 'F3') e.preventDefault();
+      if (e.code === 'F3' || e.code === 'F4') e.preventDefault();
       if (this.enabled && !['F5', 'F12'].includes(e.code)) e.preventDefault();
-      if (!e.repeat) { this.down.add(e.code); this.edges.add(e.code); this.onKey?.(e.code); }
+      if (!e.repeat) { this.down.add(e.code); if (this.enabled) this.edges.add(e.code); /* a key that closed a menu must not also shoot */ this.onKey?.(e.code); }
     });
     window.addEventListener('keyup', (e) => this.down.delete(e.code));
     window.addEventListener('blur', () => this.down.clear());
@@ -33,6 +33,8 @@ export class Input {
     canvas.addEventListener('mousedown', (e) => { if (this.enabled && e.button === 0) this.clicked = true; });
   }
   reset(): void { this.effort = 1; this.down.clear(); this.edges.clear(); this.dx = this.dy = 0; this.clicked = false; this.brakeT = 0; }
+  /** Drops half-finished input, for example after a pause. */
+  flush(): void { this.edges.clear(); this.dx = this.dy = 0; this.clicked = false; this.brakeT = 0; }
   private held(a: Action): boolean { const k = this.save().keys[a]; return this.down.has(k) || (k === 'ShiftLeft' && this.down.has('ShiftRight')); }
   private hit(a: Action): boolean { return this.edges.has(this.save().keys[a]); }
   lock(on: boolean): void {
@@ -50,7 +52,7 @@ export class Input {
     const side = shooting ? 0 : arrow('ArrowRight') - arrow('ArrowLeft');
     c.steer = Math.max(-1, Math.min(1, (this.held('right') ? 1 : 0) - (this.held('left') ? 1 : 0) + side));
     c.tuck = this.held('tuck'); c.push = this.hit('push'); c.hold = shooting && this.held('push');
-    if (a.phase === 'shoot') {
+    if (a.phase === 'shoot' || (a.phase === 'setup' && a.shoot.t < 0)) {
       const s = this.save().sensitivity, mm = (INPUT.viewHeight / window.innerHeight) * INPUT.pointer * s;
       const ax = arrow('ArrowRight') - arrow('ArrowLeft'), ay = arrow('ArrowUp') - arrow('ArrowDown');
       this.ramp = ax || ay ? Math.min(1, this.ramp + INPUT.arrowRamp * dt) : 0;

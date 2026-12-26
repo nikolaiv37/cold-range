@@ -46,9 +46,12 @@ function stepRhythm(a: Athlete, dt: number): void {
   if (a.input.push && !a.autoRhythm && a.technique !== 'tuck') {
     const off = Math.min(before, 1 - before) * period;
     const score = off <= R.perfect ? 1 : off >= R.window ? 0 : 1 - (off - R.perfect) / (R.window - R.perfect) * 0.6;
-    a.rhythm += (score - a.rhythm) * R.gain;
-    a.lastPushScore = score;
-    a.beatPressed = true;
+    // A nervous double tap on a beat that was already hit is ignored, not punished.
+    if (!(a.beatPressed && score > 0)) {
+      a.rhythm += (score - a.rhythm) * R.gain;
+      a.lastPushScore = score;
+      a.beatPressed = true;
+    }
   }
   if (a.stroke >= 1) { a.stroke -= 1; a.strokeCount++; }
   // Halfway between beats the window for the last beat is closed.
@@ -98,7 +101,7 @@ export function stepSkiing(a: Athlete, course: Course, dt: number): boolean {
     a.tucking = false;
     stepBody(a, dt, slope, false, -1);
     a.s += (a.v * dt);
-    if (a.crashT <= 0) { a.v = 1; a.slip = 0; a.drift = 0; a.vd = 0; }
+    if (a.crashT <= 0) { a.v = T.corner.crashExit; a.slip = 0; a.drift = 0; a.vd = 0; }
     return false;
   }
 

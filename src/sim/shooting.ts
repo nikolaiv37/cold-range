@@ -12,6 +12,7 @@ export function beginStage(a: Athlete, stage: number, lane: number): void {
   st.shots = 0; st.down.fill(false); st.clicks = 0; st.bolt = 0;
   st.hold = 0; st.holdUsed = 0; st.heartKick = 0;
   st.lastShot = 0; st.lastInterval = 0; st.steady = false;
+  st.queued = 0; st.cause = 'none';
   for (let i = 0; i < st.phases.length; i++) st.phases[i] = a.rng.range(0, Math.PI * 2);
 }
 
@@ -32,11 +33,32 @@ export function swayScale(a: Athlete, wind: number, lastStage: boolean): number 
 const targetX = (i: number): number => (i - 2) * S.spacing;
 export { targetX };
 
-/** Moves the sight. Fires if asked and ready. Returns 0 nothing, 1 miss, 2 hit. */
+/** Heartbeat kick from 0 to 1, t seconds after the beat. It builds quickly but visibly, then fades. */
+export function heartKick(t: number): number {
+  return t < S.heartRise ? Math.sin((t / S.heartRise) * Math.PI * 0.5) : Math.exp(-(t - S.heartRise) * S.heartDecay);
+}
+
+/**
+ * One step on the mat. Returns 0 nothing, 1 miss, 2 hit.
+ * The shot is judged on the sight picture the shooter clicked on, before anything moves again.
+ */
 export function stepShooting(a: Athlete, dt: number, wind: number, lastStage: boolean): 0 | 1 | 2 {
+  const st = a.shoot;
+  let result: 0 | 1 | 2 = 0;
+  if (st.bolt > 0) st.bolt = Math.max(0, st.bolt - dt);
+  if (a.input.fire && st.bolt <= S.clickBuffer) st.queued = S.clickBuffer + dt;
+  if (st.queued > 0) {
+    st.queued -= dt;
+    if (st.bolt <= 0 && st.shots < 5) { st.queued = 0; result = fire(a, wind) ? 2 : 1; }
+  }
+  moveSight(a, dt, wind, lastStage);
+  return result;
+}
+
+/** Sway, breathing, heartbeat and aiming. Also runs while the athlete settles on the mat. */
+export function moveSight(a: Athlete, dt: number, wind: number, lastStage: boolean): void {
   const st = a.shoot, inp = a.input, pos = st.standing ? 1 : 0;
   st.t += dt;
-  if (st.bolt > 0) st.bolt = Math.max(0, st.bolt - dt);
 
   // Breath hold: steady at first, then worse than breathing.
   if (inp.hold) { st.holdUsed += dt; st.hold = Math.min(1, st.hold + S.holdBlend * dt); }
@@ -53,7 +75,7 @@ export function stepShooting(a: Athlete, dt: number, wind: number, lastStage: bo
   const t = st.t * Math.PI * 2, ph = st.phases, D = S.drift[pos], F = S.driftHz;
   const dx = Math.sin(t * F[0] + ph[0]!) * 0.6 + Math.sin(t * F[1] + ph[1]!) * 0.5 + Math.sin(t * F[2] + ph[2]!) * 0.25;
   const dy = Math.sin(t * F[0] * 1.13 + ph[3]!) * 0.5 + Math.sin(t * F[1] * 0.91 + ph[4]!) * 0.4 + Math.sin(t * F[2] * 1.07 + ph[5]!) * 0.25;
-  const kick = Math.exp(-a.heart * (60 / a.pulse) * S.heartDecay);
+  const kick = heartKick(a.heart * (60 / a.pulse));
   st.heartKick = kick;
   const kx = (a.beats % 2 === 0 ? 1 : -1) * 0.35;
   const breathAmp = S.breath[pos] * (holding ? 1 - st.hold : 1);
@@ -65,9 +87,6 @@ export function stepShooting(a: Athlete, dt: number, wind: number, lastStage: bo
   st.aimX = clamp(st.aimX + inp.aimX, -S.aimLimitX, S.aimLimitX);
   st.aimY = clamp(st.aimY + inp.aimY, -S.aimLimitY, S.aimLimitY);
   if (inp.clicks !== 0) st.clicks = clamp(st.clicks + inp.clicks, -S.maxClicks, S.maxClicks);
-
-  if (!inp.fire || st.bolt > 0 || st.shots >= 5) return 0;
-  return fire(a, wind) ? 2 : 1;
 }
 
 function fire(a: Athlete, wind: number): boolean {
@@ -80,6 +99,7 @@ function fire(a: Athlete, wind: number): boolean {
     if (!st.down[i] && Math.hypot(x - targetX(i), y) <= S.radius[pos]) { st.down[i] = true; hit = true; break; }
   }
   st.lastHit = hit;
+  explain(a, wind, hit);
   st.shots++;
   const gap = st.t - st.lastShot;
   const ok = gap >= S.rhythmMin && gap <= S.rhythmMax;
@@ -88,6 +108,24 @@ function fire(a: Athlete, wind: number): boolean {
   st.bolt = S.bolt * (1 - a.a('shootingSpeed') * T.attr.speed);
   st.recoilY += S.recoil[pos]; st.recoilX += S.recoil[pos] * a.rng.range(-0.3, 0.3);
   return hit;
+}
+
+/** Finds the one thing that, if it had been right, would have made the shot a hit. */
+function explain(a: Athlete, wind: number, hit: boolean): void {
+  const st = a.shoot, pos = st.standing ? 1 : 0, r = S.radius[pos];
+  if (hit) { st.cause = 'none'; st.causeX = st.causeY = 0; return; }
+  // Compare with the nearest target that is still standing.
+  let ti = -1;
+  for (let i = 0; i < 5; i++) if (!st.down[i] && (ti < 0 || Math.abs(st.impactX - targetX(i)) < Math.abs(st.impactX - targetX(ti)))) ti = i;
+  const x = st.impactX - targetX(Math.max(0, ti)), y = st.impactY;
+  const windX = wind * S.windDrift + st.clicks * S.click;
+  const kick = st.heartKick * S.heart[pos] * st.swayScale;
+  st.causeX = x; st.causeY = y;
+  if (Math.hypot(x - st.recoilX, y - st.recoilY) <= r && Math.hypot(st.recoilX, st.recoilY) > r * 0.2) st.cause = 'recoil';
+  else if (Math.abs(windX) > r * 0.25 && Math.hypot(x - windX, y) <= r) st.cause = 'wind';
+  else if (st.holdUsed > S.holdTime) st.cause = 'breath';
+  else if (kick > r * 0.35 && Math.hypot(x, y - kick) <= r) st.cause = 'heart';
+  else st.cause = 'aim';
 }
 
 export const misses = (a: Athlete): number => a.shoot.down.reduce((n, d) => n + (d ? 0 : 1), 0);

@@ -25,7 +25,7 @@ export class World {
   readonly wind = { value: 0 };
   readonly sun: THREE.DirectionalLight;
   private cells: { x: number; z: number; near: THREE.InstancedMesh; far: THREE.InstancedMesh }[] = [];
-  private treeNear = 110;
+  private treeNear = 110; private holes!: THREE.InstancedMesh;
   private crowdMesh!: THREE.InstancedMesh; private crowdTotal = 0;
   private zone!: THREE.InstancedMesh; private covers!: THREE.InstancedMesh; private coverAngle!: Float32Array; private coverGoal!: Float32Array;
   private m4 = new THREE.Matrix4(); private p: CoursePoint = { x: 0, y: 0, z: 0, tx: 1, tz: 0, slope: 0 };
@@ -311,7 +311,15 @@ export class World {
     this.coverAngle = new Float32Array(n).fill(1); this.coverGoal = new Float32Array(n).fill(1);
     for (let l = 0; l < T.course.lanes; l++) for (let i = 0; i < 5; i++) { this.m4.makeTranslation(this.laneX[l]! + (i - 2) * T.shoot.spacing / 1000, TARGET_Y, T.course.targetD - 0.03); d.setMatrixAt(l * 5 + i, this.m4); }
     this.zone = new THREE.InstancedMesh(new THREE.RingGeometry(0.0212, 0.0228, 40), new THREE.MeshBasicMaterial({ color: '#8d9bb0' }), 5); this.zone.visible = false; this.zone.frustumCulled = false; this.group.add(this.zone);
+    const hole = merge([paint(new THREE.RingGeometry(0.0055, 0.0125, 14), '#ff5a1f'), paint(new THREE.CircleGeometry(0.0055, 12), '#05070a')]);
+    this.holes = new THREE.InstancedMesh(hole, new THREE.MeshBasicMaterial({ vertexColors: true, fog: false }), 5); this.holes.frustumCulled = false; for (let i = 0; i < 5; i++) this.holes.setMatrixAt(i, this.m4.makeScale(0, 0, 0)); this.group.add(this.holes);
     d.frustumCulled = this.covers.frustumCulled = false; this.group.add(d, this.covers); this.updateCovers(1, true);
+  }
+  /** Bullet mark on the target plate, so that a miss shows where it went. x and y are mm from the middle target. */
+  impact(lane: number, shot: number, x: number, y: number, hit: boolean): void {
+    if (shot === 0) for (let i = 0; i < 5; i++) this.holes.setMatrixAt(i, this.m4.makeScale(0, 0, 0));
+    if (!hit) this.holes.setMatrixAt(shot, this.m4.makeTranslation(this.laneX[lane]! + clamp(x, -840, 840) / 1000, TARGET_Y + clamp(y, -205, 205) / 1000, T.course.targetD + 0.012));
+    this.holes.instanceMatrix.needsUpdate = true;
   }
   /** Thin ring that shows the smaller prone hit area on the player's lane. */
   showZone(lane: number): void {

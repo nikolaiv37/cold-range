@@ -45,3 +45,17 @@ test('sound graph runs and produces a signal', async ({ page }) => {
   const peak = await page.evaluate(async () => { const g = (window as any).__game, au = g.raw.audio; g.start({ seed: 2 }); g.skipTo(1, 200); const an = au.ctx.createAnalyser(); au.master.connect(an); const b = new Float32Array(an.fftSize), out: Record<string, number> = {}; const read = async (ms: number): Promise<number> => { let m = 0; const t = performance.now(); while (performance.now() - t < ms) { await new Promise((r) => setTimeout(r, 15)); an.getFloatTimeDomainData(b); for (const v of b) m = Math.max(m, Math.abs(v)); } return m; }; out.skiing = await read(1000); au.rifle(1); out.rifle = await read(300); au.hit(); au.cheer(1); out.cheer = await read(700); return out; });
   console.log('audio peaks', peak); expect(peak.skiing).toBeGreaterThan(0.02); expect(peak.rifle).toBeGreaterThan(peak.skiing!); expect(errs).toEqual([]);
 });
+
+test('tuning panel changes the live game and exports to the file', async ({ page }) => {
+  const errs = await open(page); await light(page); await page.evaluate(() => { const g = (window as any).__game; g.start({ seed: 1 }); g.skipTo(1, 20); });
+  let sent = ''; await page.route('**/__tuning', async (r) => { sent = r.request().postData() ?? ''; await r.fulfill({ status: 200, body: 'ok' }); });
+  await page.keyboard.press('F4'); await page.locator('.tuner input[type=search]').fill('attack'); const box = page.locator('.tune', { hasText: 'attackNoReserve' }).locator('input[type=number]'); await box.fill('400'); await box.press('Enter');
+  await page.getByRole('button', { name: 'Export to tuning.ts' }).click(); await expect(page.locator('.tuner')).toContainText('1 saved'); expect(JSON.parse(sent)).toEqual({ 'ski.attackNoReserve': 400 }); expect((await state(page)).state).toBe('race');
+  await page.keyboard.press('F4'); await expect(page.locator('.tuner')).toBeHidden(); expect(errs).toEqual([]);
+});
+
+test('resuming with Enter does not fire a shot, and any key skips the replay', async ({ page }) => {
+  const errs = await open(page); await light(page); await page.evaluate(() => { const g = (window as any).__game; g.start({ seed: 1 }); g.skipToStage(1); }); await page.waitForFunction(() => (window as any).__game.state().player.phase === 'shoot', null, { timeout: 30000 });
+  await page.keyboard.press('Escape'); await expect(page.getByText('Paused')).toBeVisible(); await page.keyboard.press('Enter'); await page.waitForTimeout(1500); let s = await state(page); expect(s.state).toBe('race'); expect(s.player.shots).toBe(0);
+  await page.evaluate(() => { const g = (window as any).__game; g.start({ seed: 1 }); g.skipTo(3, 725); }); await expect(page.locator('.replay')).toBeVisible({ timeout: 20000 }); await page.waitForTimeout(500); await page.keyboard.press('KeyG'); await expect(page.locator('.results')).toBeVisible(); s = await state(page); expect(s.state).toBe('results'); expect(errs).toEqual([]);
+});

@@ -27,7 +27,12 @@ export interface ShootState {
   hold: number; holdUsed: number; breath: number; heartKick: number;
   lastShot: number; lastInterval: number; steady: boolean;
   phases: Float64Array; impactX: number; impactY: number; lastHit: boolean;
+  /** seconds a remembered click still waits for the bolt */
+  queued: number;
+  /** what turned the last shot into a miss */
+  cause: MissCause; causeX: number; causeY: number;
 }
+export type MissCause = 'none' | 'wind' | 'recoil' | 'heart' | 'breath' | 'aim';
 
 export class Athlete {
   phase: Phase = 'wait';
@@ -46,7 +51,7 @@ export class Athlete {
   readonly shoot: ShootState = {
     stage: 0, standing: false, lane: -1, t: 0, aimX: 0, aimY: 0, swayX: 0, swayY: 0, recoilX: 0, recoilY: 0, swayScale: 1,
     shots: 0, down: [false, false, false, false, false], clicks: 0, bolt: 0, hold: 0, holdUsed: 0, breath: 0, heartKick: 0,
-    lastShot: 0, lastInterval: 0, steady: false, phases: new Float64Array(6), impactX: 0, impactY: 0, lastHit: false,
+    lastShot: 0, lastInterval: 0, steady: false, phases: new Float64Array(6), impactX: 0, impactY: 0, lastHit: false, queued: 0, cause: 'none', causeX: 0, causeY: 0,
   };
   /** previous step, for render interpolation */
   prevS = 0; prevD = 0; prevP = 0;
