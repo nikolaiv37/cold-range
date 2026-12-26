@@ -1,5 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { installBot } from './bot';
+// @ts-expect-error plain script without types
+import { testModel } from '../scripts/make-test-model.mjs';
 
 const state = (p: Page): Promise<any> => p.evaluate(() => (window as any).__game.state());
 const open = async (p: Page): Promise<string[]> => { const errs: string[] = []; p.on('pageerror', (e) => errs.push(String(e))); p.on('console', (m) => { if (m.type() === 'error') errs.push(m.text()); }); await p.goto('/'); await expect(p.locator('.title')).toBeVisible(); return errs; };
@@ -58,4 +60,19 @@ test('resuming with Enter does not fire a shot, and any key skips the replay', a
   const errs = await open(page); await light(page); await page.evaluate(() => { const g = (window as any).__game; g.start({ seed: 1 }); g.skipToStage(1); }); await page.waitForFunction(() => (window as any).__game.state().player.phase === 'shoot', null, { timeout: 30000 });
   await page.keyboard.press('Escape'); await expect(page.getByText('Paused')).toBeVisible(); await page.keyboard.press('Enter'); await page.waitForTimeout(1500); let s = await state(page); expect(s.state).toBe('race'); expect(s.player.shots).toBe(0);
   await page.evaluate(() => { const g = (window as any).__game; g.start({ seed: 1 }); g.skipTo(3, 725); }); await expect(page.locator('.replay')).toBeVisible({ timeout: 20000 }); await page.waitForTimeout(500); await page.keyboard.press('KeyG'); await expect(page.locator('.results')).toBeVisible(); s = await state(page); expect(s.state).toBe('results'); expect(errs).toEqual([]);
+});
+
+// Optional imported character: used when present, harmless when missing or broken.
+for (const kind of ['good', 'broken', 'unreadable'] as const) test(`imported character, ${kind} file`, async ({ page }) => {
+  await page.route('**/models/models.json', (r) => r.fulfill({ json: { files: ['athlete.glb', 'skate.glb'] } })); await page.route('**/models/*.glb', (r) => r.fulfill({ contentType: 'model/gltf-binary', body: kind === 'unreadable' ? 'not a model' : testModel({ animated: r.request().url().includes('skate'), broken: kind === 'broken' }) }));
+  const errs = await open(page), status = (): Promise<string> => page.evaluate(() => (window as any).__game.raw.view.athletes.models.status); await expect.poll(status).toContain(kind === 'good' ? 'clips: skate' : 'using built-in athletes:');
+  await page.evaluate(() => { const g = (window as any).__game; g.start({ seed: 1 }); g.skipTo(1, 60); }); await page.waitForTimeout(1500);
+  const r = await page.evaluate(() => {
+    const w = (window as any).__game.raw, ath = w.view.athletes, M = ath.models, rig = M.rigs?.find((x: any) => x.used); if (!rig) return { drawn: 0, body: ath.bodies[0].geometry.instanceCount, worst: 0 };
+    // Contact: both ankles within 2 cm of the ski binding, where the leg can reach it.
+    const id = w.race.player.id, me = M.rigs.find((x: any) => x.id === id); me.group.updateMatrixWorld(true); let worst = 0; const m = ath.mats, V = me.group.position.constructor;
+    for (const [k, bone] of [['footL', 9], ['footR', 10]] as const) { const p = new V(); me.bones[k].getWorldPosition(p); const i = (id * 11 + bone) * 12, l = 0.46; worst = Math.max(worst, Math.hypot(p.x - m[i + 3] - m[i + 1] * l, p.y - m[i + 7] - m[i + 5] * l, p.z - m[i + 11] - m[i + 9] * l)); }
+    return { drawn: M.rigs.filter((x: any) => x.used).length, body: ath.bodies[0].geometry.instanceCount, worst };
+  });
+  await page.screenshot({ path: `shots/model-${kind}.png` }); if (kind === 'good') { expect(r.drawn).toBeGreaterThan(0); expect(r.worst).toBeLessThan(0.02); } else { expect(r.drawn).toBe(0); expect(r.body).toBeGreaterThan(0); } expect(errs).toEqual([]);
 });

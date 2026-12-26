@@ -4,6 +4,7 @@ import { load, store, defaults, type Save } from './data/store';
 import { T, type Difficulty } from './data/tuning';
 import { Input } from './input/input';
 import { Replay } from './render/replay';
+import { LIGHTS } from './render/look';
 import { CAMERA_MODES, View } from './render/view';
 import { Brain, STYLES } from './sim/ai';
 import { Course } from './sim/course';
@@ -40,10 +41,10 @@ class Game {
   private newSeed(): number { return (Math.random() * 1e9) | 0; }
   get playing(): boolean { return this.state === 'race' || this.state === 'tutorial'; }
 
-  async init(): Promise<void> { this.save = await load(); this.applySettings(true); this.toMenu(); this.last = performance.now(); requestAnimationFrame(this.frame); }
+  async init(): Promise<void> { this.save = await load(); this.applySettings(true); void this.view.athletes.models.load(); this.toMenu(); this.last = performance.now(); requestAnimationFrame(this.frame); }
   private applySettings(first = false): void {
     const s = this.save; document.body.classList.toggle('light', s.theme === 'light'); this.audio.setVolume(s.volume); this.view.reducedShake = s.reducedMotion;
-    if (this.view.quality !== s.quality) this.view.setQuality(s.quality); if (this.race?.player && this.state !== 'menu' && !this.tutorial) this.race.player.autoRhythm = s.autoRhythm;
+    if (this.view.quality !== s.quality) this.view.setQuality(s.quality); if (this.view.lightName !== s.light) this.view.setLight(s.light); this.hud.temperature = LIGHTS[s.light].temperature; if (this.race?.player && this.state !== 'menu' && !this.tutorial) this.race.player.autoRhythm = s.autoRhythm;
     if (!first) { clearTimeout(this.saveT); this.saveT = window.setTimeout(() => void store(this.save), 250); }
   }
   private setRace(r: Race): void { this.race = r; this.view.setRace(r); if (r.player) this.hud.setRace(r); this.input.reset(); this.replay.start(r); this.hud.replay(null); this.freeze = 0; this.ramp = 1; this.watched = false; this.photo = ''; this.acc = 0; this.finishT = 0; this.beep = 0; this.filled = false; this.newBest = false; this.auto = null; this.hud.setLesson(null); }
@@ -97,7 +98,7 @@ class Game {
       else if (e.type === 'crash') { const p = this.course.point(o.s, o.d, { x: 0, y: 0, z: 0, tx: 1, tz: 0, slope: 0 }); this.view.effects.burst(p.x, p.y, p.z, p.tx, p.tz, 3.4, 70); if (me) this.view.shake = 2.2; }
       else if ((e.type === 'overtake' || e.type === 'overtaken') && me) this.view.surge(e.type === 'overtake' ? 7 : 0);
       else if (e.type === 'finish') { if (me) { w.cheer.value = 1.8; this.crossT = r.t; this.photo = this.photoFinish(); if (this.photo) this.freeze = T.feel.photoFreeze; this.finished(); } else if (r.standing(o).rank === 1) this.view.athletes.cheer(o.id); }
-      else if (e.type === 'stageDone' && me && e.value === 0) { w.cheer.value = 1.8; this.view.glow = 1; }
+      else if (e.type === 'stageDone' && me && e.value === 0) { w.cheer.value = 1.8; w.crowd.startWave(); this.view.glow = 1; }
       this.audio.event(e, r); if (r.player) this.hud.event(e, r);
       if (e.type === 'finish' && me && this.photo) { this.hud.call('Photo finish', this.photo); this.hud.react('photo'); this.audio.photo(); }
     }
@@ -144,7 +145,7 @@ class Game {
   };
   private perf(ms: number): void {
     this.frames.push(ms); if (this.frames.length < 30) return; const avg = this.frames.reduce((x, y) => x + y, 0) / this.frames.length, worst = Math.max(...this.frames), s = this.view.stats; this.frames.length = 0; if (this.state === 'menu') return;
-    this.hud.perf(`${(1000 / avg).toFixed(0)} fps   ${avg.toFixed(1)} ms   worst ${worst.toFixed(0)} ms\n${s.calls} draw calls   ${(s.tris / 1000).toFixed(0)}k triangles\nsimulation ${this.simMs.toFixed(2)} ms   resolution ${(s.res * 100).toFixed(0)}%\n${this.save.quality} quality   ${window.innerWidth}×${window.innerHeight} @${this.view.renderer.getPixelRatio().toFixed(2)}`);
+    this.hud.perf(`${(1000 / avg).toFixed(0)} fps   ${avg.toFixed(1)} ms   worst ${worst.toFixed(0)} ms\n${s.calls} draw calls   ${(s.tris / 1000).toFixed(0)}k triangles\nsimulation ${this.simMs.toFixed(2)} ms   resolution ${(s.res * 100).toFixed(0)}%\n${this.save.quality} quality   ${window.innerWidth}×${window.innerHeight} @${this.view.renderer.getPixelRatio().toFixed(2)}\n${this.view.athletes.models.status}`);
   }
 }
 

@@ -7,6 +7,7 @@ import { clamp, lerp, smooth } from '../sim/math';
 import type { Race } from '../sim/race';
 import { BONE, BONES, FORE, SHIN, THIGH, UPPER, bodyGeometry, bodyMaterials } from './body';
 import { box, instancedColors, merge, paint, partMaterial } from './geo';
+import { Models } from './models';
 
 // Pose vector: positions are (right, up, forward) metres in the athlete's frame.
 const PEL = 0, PITCH = 3, ROLL = 4, YAW = 5, FL = 6, FR = 11, HL = 16, HR = 19, GL = 22, GR = 25, TL = 28, TR = 31, HEADP = 34, HEADY = 35, RIF = 36, SPIN = 37, KNEE = 38, N = 39;
@@ -16,6 +17,7 @@ const ANKLE = 0.11, POLE = 1.46, NEAR = 14; // NEAR: metres within which the det
 const PARTS = ['boot', 'ski', 'pole', 'rifle'] as const;
 type Part = (typeof PARTS)[number];
 type Bone = keyof typeof BONE;
+const NEARBY = [0, 2], DISTANT = [1], SHADE = [2]; // which body meshes draw an athlete: detailed, simple, shadow only
 const SKINS = ['#e8b79c', '#dba585', '#f0c6ad', '#c98f6c', '#e3ae92', '#f3cfb8'], HAIR = ['#3a2618', '#6b4a2b', '#1d1511', '#a5773f', '#c9a15c', '#4d3220'];
 
 function geometries(): Record<Part, THREE.BufferGeometry> {
@@ -59,11 +61,13 @@ export class Athletes {
   private bodies: THREE.Mesh[] = []; private bones: THREE.DataTexture; private mats = new Float32Array(T.race.field * BONES * 12); private looks = new Float32Array(T.race.field * 13); private shown = new Uint8Array(T.race.field);
   hidePlayer = false;
   /** set by the renderer: called when a skating push ends, for snow spray and tracks */
+  readonly models = new Models(); private counts = [0, 0, 0]; private gearAt: Int16Array;
   private gun = new THREE.Vector3(); private aim = new THREE.Vector3(); private top = new THREE.Vector3();
   private gear: Float32Array; private order: Int16Array; private packed = 0;
   onPush: ((a: Athlete, x: number, y: number, z: number, fx: number, fz: number, side: number) => void) | null = null;
 
   constructor(count: number = T.race.field) {
+    this.group.add(this.models.group); this.gearAt = new Int16Array(count);
     this.gear = new Float32Array(count * PARTS.length * 6); this.order = new Int16Array(count).fill(-1);
     const g = geometries(), mat = partMaterial({ roughness: 0.42 });
     for (const k of PARTS) {
@@ -89,7 +93,7 @@ export class Athletes {
         A.toArray(this.gear, o); S.toArray(this.gear, o + 3);
       }
       // Everybody looks a little different, but the same person always looks the same.
-      let h = 7; for (const c of a.name) h = (h * 31 + c.charCodeAt(0)) >>> 0; const L = this.looks, o = a.id * 13; L[o] = 0.95 + ((h >> 4) % 100) / 1000;
+      let h = 7; for (const c of a.name) h = (h * 31 + c.charCodeAt(0)) >>> 0; const L = this.looks, o = a.id * 13; L[o] = 0.89 + ((h >> 4) % 100) / 500; // slight climbers to strong sprinters
       [A, B, C.set(SKINS[h % SKINS.length]!)].forEach((c, i) => c.toArray(L, o + 1 + i * 3)); C.set(HAIR[(h >> 8) % HAIR.length]!).toArray(L, o + 10);
       const sl = this.slots[a.id]!; sl.mode = ''; sl.turn = 0; sl.cheer = false; sl.kick = 0; this.idle(sl.cur);
     }
@@ -105,13 +109,14 @@ export class Athletes {
     return at;
   }
   /** Chooses the detailed or the simple body for everybody who is visible. */
-  private sort(race: Race, cam: THREE.Vector3, zoom: number): void {
+  private sort(race: Race, cam: THREE.Vector3, zoom: number, dt: number, time: number): void {
     // The simple body also stands in for the detailed one when shadows are drawn.
-    const n = [0, 0, 0]; for (const a of race.athletes) {
-      if (!this.shown[a.id]) continue; const s = this.slots[a.id]!, near = Math.hypot(s.x - cam.x, s.z - cam.z) * zoom < NEAR, o = a.id * 13; for (const f of near ? [0, 2] : [1]) {
+    const M = this.models; if (M.ready) M.begin(); const n = this.counts; n[0] = n[1] = n[2] = 0; for (const a of race.athletes) {
+      if (!this.shown[a.id]) continue; const s = this.slots[a.id]!, near = Math.hypot(s.x - cam.x, s.z - cam.z) * zoom < NEAR, o = a.id * 13, own = near && M.ready && M.draw(a, this.mats, s.mode, s.since, M.facing.set(s.fx, 0, s.fz), this.meshes.boot, this.gearAt[a.id]!, dt, time); for (const f of own ? SHADE : near ? NEARBY : DISTANT) {
       const g = this.bodies[f]!.geometry, i = n[f]!; n[f] = i + 1;
       g.getAttribute('row').setX(i, a.id); g.getAttribute('bulk').setX(i, this.looks[o]!); (['iA', 'iB', 'iC', 'iD'] as const).forEach((k, q) => g.getAttribute(k).setXYZ(i, this.looks[o + 1 + q * 3]!, this.looks[o + 2 + q * 3]!, this.looks[o + 3 + q * 3]!)); }
     }
+    if (M.ready) M.end();
     this.bodies.forEach((m, f) => { const g = m.geometry as THREE.InstancedBufferGeometry; g.instanceCount = n[f]!; m.visible = n[f]! > 0; for (const k of ['row', 'bulk', 'iA', 'iB', 'iC', 'iD']) g.getAttribute(k).needsUpdate = true; }); this.bones.needsUpdate = true;
   }
   kick(id: number): void { this.slots[id]!.kick = 1; }
@@ -270,15 +275,15 @@ export class Athletes {
       F.set(p.tx * cs - p.tz * sn, sl * cs / n * 1, p.tz * cs + p.tx * sn).normalize(); U.set(0, 1, 0); R.crossVectors(F, U).normalize(); U.crossVectors(R, F).normalize();
       O.set(p.x, p.y + 0.035, p.z);
       if (shooting && !a.shoot.standing) O.y += 0.04 * s.turn;
-      this.draw(a, s, q);
+      s.fx = F.x; s.fz = F.z; this.draw(a, s, q);
     }
-    for (const k of PARTS) { const m = this.meshes[k]; m.count = this.packed * (k === 'rifle' ? 1 : 2); m.visible = m.count > 0; m.instanceMatrix.needsUpdate = true; } this.sort(race, cam, zoom);
+    for (const k of PARTS) { const m = this.meshes[k]; m.count = this.packed * (k === 'rifle' ? 1 : 2); m.visible = m.count > 0; m.instanceMatrix.needsUpdate = true; } this.sort(race, cam, zoom, dt, time);
   }
 
   private draw(a: Athlete, s: Slot, q: Pose): void {
     if (a.isPlayer && this.hidePlayer) return;
     this.shown[a.id] = 1;
-    const { R, U, F, v } = this, id = a.id, two = id * 2, at = this.pack(id), gear = at * 2;
+    const { R, U, F, v } = this, id = a.id, two = id * 2, at = this.pack(id), gear = at * 2; this.gearAt[id] = gear;
     const pel = this.world(v[0]!, q, PEL);
     // Torso axes from pitch, roll and yaw.
     const cp = Math.cos(q[PITCH]!), sp = Math.sin(q[PITCH]!), up = v[1]!, fr = v[2]!, rt = v[3]!;

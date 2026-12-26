@@ -189,7 +189,7 @@ export const T = {
     max: 5.5, // m/s limit
   },
 
-  camera: {
+  camera: { /** picture shift above the standings, share of half the height */ lift: 0.17,
     slow: 4, // m/s where the feeling of speed starts
     fast: 14, // m/s where it is strongest
     fov: [54, 82], // degrees, slow and fast

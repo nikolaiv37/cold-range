@@ -5,9 +5,11 @@ import type { Course, CoursePoint } from '../sim/course';
 import { clamp, lerp, smooth } from '../sim/math';
 import { Rng } from '../sim/rng';
 import { flagAtlas } from './flags';
-import { box, fbm, instancedColors, merge, noise, paint, partMaterial } from './geo';
-import { spectatorGeometry } from './body';
-import { LOOK, QUALITY, type Quality } from './look';
+import { box, fbm, merge, noise, paint } from './geo';
+import { Crowd } from './crowd';
+import { Life } from './life';
+import { Lamps, flooded } from './lamps';
+import { LIGHTS, QUALITY, type Lighting, type Quality } from './look';
 import { treeKit } from './trees';
 
 export const VENUE = 'FROSTVALE';
@@ -16,7 +18,6 @@ const SPONSORS: [string, string, string][] = [
   ['ISBREKK', '#0f7fd0', '#ffffff'], ['VINTERRO', '#ffc52e', '#10233f'], ['STILLSKOG', '#e8eef6', '#c8202f'], ['COLD RANGE', '#c8202f', '#ffffff'],
 ];
 export const TARGET_Y = 0.95;
-const CROWD_NEAR = 44; // most spectators drawn in full detail at once
 const NOISE_GLSL = `
 float h21(vec2 p){ p=fract(p*vec2(123.34,456.21)); p+=dot(p,p+45.32); return fract(p.x*p.y); }
 float vn(vec2 p){ vec2 i=floor(p),f=fract(p); f=f*f*(3.-2.*f); return mix(mix(h21(i),h21(i+vec2(1,0)),f.x),mix(h21(i+vec2(0,1)),h21(i+vec2(1,1)),f.x),f.y); }`;
@@ -27,24 +28,42 @@ export class World {
   readonly cheer = { value: 0 };
   readonly wind = { value: 0 };
   readonly sun: THREE.DirectionalLight;
+  light: Lighting = LIGHTS.morning; readonly lamps: Lamps; private fog = new THREE.FogExp2('#ffffff', 0.001); private hemi = new THREE.HemisphereLight('#ffffff', '#ffffff', 1); private windows = new THREE.MeshBasicMaterial({ color: '#ffd792' });
+  private sky_ = { sun: { value: new THREE.Vector3(0, 1, 0) }, zen: { value: new THREE.Color() }, hor: { value: new THREE.Color() }, glow: { value: new THREE.Color() }, cl: { value: new THREE.Color() }, cd: { value: new THREE.Color() }, disc: { value: 1 }, cover: { value: 0 }, stars: { value: 0 }, time: this.time };
+  private snow_ = { uDrift: { value: 0 }, uBlow: { value: new THREE.Vector2() }, uSpark: { value: 1 }, uBlue: { value: new THREE.Color() } };
+  private mountain_ = { mLit: { value: new THREE.Color() }, mShade: { value: new THREE.Color() }, mFog: { value: new THREE.Color() }, mHaze: { value: 1 } }; private peakN = new Float32Array(0); private peakRl!: THREE.BufferAttribute;
   private cells: { x: number; z: number; near: THREE.InstancedMesh; trunk: THREE.InstancedMesh; far: THREE.InstancedMesh }[] = [];
-  skyMesh!: THREE.Mesh; private closeMesh!: THREE.InstancedMesh; private closeA!: THREE.InstancedBufferAttribute; private closeB!: THREE.InstancedBufferAttribute; private crowdBase!: Float32Array; private crowdCol!: Float32Array; private crowdShare = 1; private lodDir = new THREE.Vector3(); private lodAt = new THREE.Vector3(); private lodT = 0;
+  skyMesh!: THREE.Mesh; readonly crowd: Crowd; readonly life: Life;
   private treeNear = 110; private holes!: THREE.InstancedMesh;
-  private crowdMesh!: THREE.InstancedMesh; private crowdTotal = 0;
   private zone!: THREE.InstancedMesh; private covers!: THREE.InstancedMesh; private coverAngle!: Float32Array; private coverGoal!: Float32Array;
   private m4 = new THREE.Matrix4(); private p: CoursePoint = { x: 0, y: 0, z: 0, tx: 1, tz: 0, slope: 0 };
   readonly laneX: number[] = [];
 
   constructor(scene: THREE.Scene, private course: Course, private renderer: THREE.WebGLRenderer) {
-    scene.fog = new THREE.FogExp2(LOOK.fog, LOOK.fogDensity);
-    this.sun = new THREE.DirectionalLight(LOOK.sunColor, LOOK.sunIntensity);
+    scene.fog = this.fog; this.sun = new THREE.DirectionalLight('#ffffff', 1);
     this.sun.castShadow = true;
     const sc = this.sun.shadow.camera; sc.left = sc.bottom = -46; sc.right = sc.top = 46; sc.near = 1; sc.far = 320;
     this.sun.shadow.bias = -0.0004; this.sun.shadow.normalBias = 0.035; this.sun.shadow.radius = 2.2;
-    scene.add(this.sun, this.sun.target, new THREE.HemisphereLight(LOOK.skyLight, LOOK.groundLight, LOOK.hemiIntensity), this.group);
+    scene.add(this.sun, this.sun.target, this.hemi, this.group);
     for (let i = 0; i < T.course.lanes; i++) this.laneX.push(course.point(course.laneS(i), 0, this.p).x);
-    this.sky(); this.terrain(); this.track(); this.mountains(); this.forest(); this.stadium(); this.range(); this.crowd(); this.flags();
+    this.crowd = new Crowd(course, this.laneX, this.time, this.cheer); this.sky(); this.terrain(); this.track(); this.mountains(); this.forest(); this.stadium(); this.range(); this.flags(); this.crowd.build(renderer); this.group.add(this.crowd.group);
+    this.lamps = new Lamps(course, (x, z) => this.ground(x, z)); this.group.add(this.lamps.group);
+    this.life = new Life([0, 1, 2, 3, 4, 5].map((i) => [-112 + i * 11 + 2.6, 5, 30])); this.group.add(this.life.group);
+    this.setLight(LIGHTS.morning);
   }
+  /** Materials are prepared once, when everything is in the scene. */
+  static prepare(scene: THREE.Object3D): void { scene.traverse((o) => { const m = (o as THREE.Mesh).material; if (m) for (const x of Array.isArray(m) ? m : [m]) flooded(x); }); }
+  setLight(L: Lighting): void {
+    this.light = L; this.fog.color.set(L.fog); this.fog.density = L.density; this.sun.color.set(L.sunColor); this.sun.intensity = L.sun;
+    this.hemi.color.set(L.skyLight); this.hemi.groundColor.set(L.groundLight); this.hemi.intensity = L.hemi; this.lamps.set(L.lamps);
+    const s = this.sky_, dir = s.sun.value.set(...L.sunDir).normalize(); s.zen.value.set(L.zenith); s.hor.value.set(L.horizon); s.glow.value.set(L.glow); s.cl.value.set(L.cloudLit); s.cd.value.set(L.cloudDark); s.disc.value = L.disc; s.cover.value = L.cover; s.stars.value = L.stars;
+    this.snow_.uDrift.value = L.drift; this.snow_.uSpark.value = L.sparkle; this.snow_.uBlue.value.set(L.mountainShade).multiplyScalar(L.sun * 0.05);
+    const m = this.mountain_; m.mLit.value.set(L.mountainLit); m.mShade.value.set(L.mountainShade); m.mFog.value.set(L.fog); m.mHaze.value = L.haze;
+    // The light on the mountains is stored in their points, so it follows the sun only when the preset changes.
+    const n = this.peakN, a = this.peakRl; for (let i = 0; i < a.count; i++) a.setY(i, smooth(-0.05, 0.6, n[i * 3]! * dir.x + n[i * 3 + 1]! * dir.y + n[i * 3 + 2]! * dir.z)); a.needsUpdate = true;
+    this.life.setLight(L); this.windows.color.set('#ffd792').multiplyScalar(L.lamps > 0 ? 2.6 : 0.8);
+  }
+
 
   private boxDist(x: number, z: number): number {
     return Math.hypot(Math.max(-122 - x, 0, x - 46), Math.max(-64 - z, 0, z - 40));
@@ -79,13 +98,18 @@ export class World {
   private sky(): void {
     const m = new THREE.ShaderMaterial({
       side: THREE.BackSide, depthWrite: false, fog: false,
-      uniforms: { sun: { value: new THREE.Vector3(...LOOK.sunDir).normalize() }, zen: { value: new THREE.Color(LOOK.zenith) }, hor: { value: new THREE.Color(LOOK.horizon) }, glow: { value: new THREE.Color(LOOK.glow) }, time: this.time },
+      uniforms: this.sky_,
       vertexShader: 'varying vec3 d; void main(){ d=position; vec4 p=projectionMatrix*mat4(mat3(modelViewMatrix))*vec4(position,1.); gl_Position=p.xyww; }',
-      fragmentShader: `varying vec3 d; uniform vec3 sun,zen,hor,glow; uniform float time; ${NOISE_GLSL}
-        void main(){ vec3 v=normalize(d); float y=max(v.y,0.); vec3 c=mix(hor,zen,pow(smoothstep(0.,.75,y),.62));
-        float s=max(dot(v,sun),0.); c=mix(c,glow,.55*pow(s,6.)*(1.-y)); c+=glow*(pow(s,60.)*.35+smoothstep(.99965,.9998,s)*9.);
-        vec2 q=v.xz/(y+.18)*1.6+time*.004; float n=vn(q*vec2(1.,2.4))*.5+vn(q*vec2(2.3,5.))*.3+vn(q*vec2(5.,11.))*.2;
-        c=mix(c,vec3(1.,.97,.94),smoothstep(.5,.85,n)*.5*smoothstep(.02,.25,y)); gl_FragColor=vec4(c,1.);
+      fragmentShader: `varying vec3 d; uniform vec3 sun,zen,hor,glow,cl,cd; uniform float time,disc,cover,stars; ${NOISE_GLSL}
+        float fb(vec2 p){ float s=0.,a=.5; for(int i=0;i<6;i++){ s+=a*vn(p); p=mat2(1.6,1.2,-1.2,1.6)*p+7.3; a*=.5; } return s; }
+        void main(){ vec3 v=normalize(d); float y=max(v.y,0.); vec3 c=mix(hor,zen,pow(smoothstep(0.,.62,y),.6));
+        float s=max(dot(v,sun),0.); c=mix(c,glow,.5*pow(s,8.)*(1.-y)*(1.-cover*.6)*step(.01,disc+cover)); c+=glow*disc*(pow(s,90.)*.035+pow(s,900.)*.12+smoothstep(.99965,.9998,s));
+        if(stars>.01){ vec3 q=v*170.; vec3 id=floor(q); float r=h21(id.xy+id.z*17.3); float b=step(.9965,r)*(1.-smoothstep(.1,.5,length(fract(q)-.5))); c+=vec3(.85,.92,1.)*b*stars*smoothstep(.04,.3,y)*(.3+.9*fract(r*913.));
+          float w=fb(vec2(v.x*2.2+time*.012,v.z*1.3)); float band=smoothstep(.16,.0,abs(y-.26-.16*w)); float ray=.45+.55*vn(vec2(atan(v.x,v.z)*26.+time*.10,time*.05)); c+=vec3(.05,.42,.25)*band*ray*.32*stars*smoothstep(-.3,.7,-v.z); }
+        // Cumulus: lumpy from noise, lit from the side of the sun, grey underneath.
+        vec2 q=v.xz/(y+.16)*1.15+vec2(time*.0045,time*.002); float n=fb(q)+.10*fb(q*3.1+2.); float th=mix(.72,.18,cover); float a=smoothstep(th,th+mix(.07,.4,cover),n)*smoothstep(.015,.14,y);
+        float lit=clamp(.62+(n-fb(q+normalize(sun.xz+.001)*.17)-.02)*3.4,0.,1.); float deep=smoothstep(th+.08,th+.42,n); vec3 cc=mix(cl,cd,clamp(deep*.75+(1.-lit)*.7-.18,0.,1.)); cc+=glow*pow(s,12.)*.35*(1.-deep)*min(disc,1.); cc=mix(cc,hor,.55*(1.-smoothstep(.02,.24,y)));
+        c=mix(c,cc,a*.96); gl_FragColor=vec4(c,1.);
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
         }`,
@@ -97,23 +121,30 @@ export class World {
   private snow(track: boolean): THREE.MeshStandardMaterial {
     const m = new THREE.MeshStandardMaterial({ color: track ? '#e9eff7' : '#eef3fa', roughness: 0.78, vertexColors: true });
     m.onBeforeCompile = (s) => {
-      s.uniforms.uSun = { value: new THREE.Vector3(...LOOK.sunDir).normalize() };
+      Object.assign(s.uniforms, this.snow_, { uSun: this.sky_.sun });
       s.vertexShader = s.vertexShader.replace('#include <common>', `#include <common>\nvarying vec3 vWp; ${track ? 'attribute float across; attribute vec2 side; varying float vAc; varying vec2 vSide;' : ''}`)
         .replace('#include <begin_vertex>', `#include <begin_vertex>\nvWp=(modelMatrix*vec4(position,1.)).xyz; ${track ? 'vAc=across; vSide=side;' : ''}`);
-      s.fragmentShader = s.fragmentShader.replace('#include <common>', `#include <common>\nvarying vec3 vWp; uniform vec3 uSun; ${track ? 'varying float vAc; varying vec2 vSide;' : ''} ${NOISE_GLSL}`)
+      s.fragmentShader = s.fragmentShader.replace('#include <common>', `#include <common>\nvarying vec3 vWp; uniform vec3 uSun,uBlue; uniform vec2 uBlow; uniform float uDrift,uSpark; ${track ? 'varying float vAc; varying vec2 vSide;' : ''} ${NOISE_GLSL}`)
         .replace('#include <normal_fragment_maps>', `
-          float camD=length(vViewPosition); vec2 wp=vWp.xz; vec3 bump=vec3(0.);
+          float camD=length(vViewPosition); vec2 wp=vWp.xz; vec3 bump=vec3(0.); float groove_=0.;
           ${track ? `vec2 al=vec2(-vSide.y,vSide.x); float along=dot(wp,al); float fine=1.-smoothstep(5.,17.,camD), worn=smoothstep(.35,.7,vn(vec2(vAc*.9,along*.13))*.6+vn(wp*1.7)*.4); fine*=1.-smoothstep(.7,2.,length(vec2(dFdx(vAc),dFdy(vAc)))*125.); bump.xz+=vSide*cos(vAc*125.)*.22*fine*(1.-worn*.8);
             { vec2 q=vec2(vAc*5.,along*.35); float e=.3; float n0=vn(q); bump.xz+=vSide*(n0-vn(q+vec2(e,0.)))*.22; q=vec2(vAc*13.,along*.9+vAc*sign(vAc)*2.); n0=vn(q); bump.xz+=vSide*(n0-vn(q+vec2(e,0.)))*.2*worn*(1.-smoothstep(12.,40.,camD)); }` : ''}
-          { vec2 q=wp*${track ? '2.6' : '.9'}; float e=.2; float n0=vn(q); bump.x+=(n0-vn(q+vec2(e,0.)))*${track ? '.12' : '.8'}; bump.z+=(n0-vn(q+vec2(0.,e)))*${track ? '.12' : '.8'}; }
-          { float f=1.-smoothstep(6.,30.,camD); vec2 q=wp*9.; float e=.25; float n0=vn(q); bump.x+=(n0-vn(q+vec2(e,0.)))*.16*f; bump.z+=(n0-vn(q+vec2(0.,e)))*.16*f; }
+          { vec2 q=wp*${track ? '2.6' : 'vec2(.35,1.25)'}; float e=.2; float n0=vn(q); bump.x+=(n0-vn(q+vec2(e,0.)))*${track ? '.12' : '.55'}; bump.z+=(n0-vn(q+vec2(0.,e)))*${track ? '.12' : '.75'}; }
+          ${track ? `
+          // Hundreds of skiers were here before: long skating strokes cross in a V on both sides.
+          { float near_=1.-smoothstep(16.,52.,camD); for(int k=0;k<2;k++){ float sg=k==0?1.:-1.; vec2 q=vec2(vAc-sg*along*.30,along); float cell=floor(q.y/3.1), off=h21(vec2(cell,sg*7.)); for(int l=0;l<2;l++){ float fl=float(l); vec2 u=vec2(q.x*(2.1+fl*1.7)+off*9.+fl*3.7,q.y/3.1); float id=floor(u.x), r=h21(vec2(id,cell+fl*31.+sg*11.)); float x=(fract(u.x)-.5)/(2.1+fl*1.7); float g=exp(-x*x*2600.)*step(.42,r)*smoothstep(0.,.12,fract(u.y))*smoothstep(1.,.7,fract(u.y)); vec2 dir=normalize(vSide-al*sg*.30); bump.xz+=dir*sign(x)*g*.5*near_; groove_+=g*near_; } } }` : ''}
+          { float f=1.-smoothstep(6.,30.,camD); vec2 q=wp*9.; float e=.25; float n0=vn(q); bump.x+=(n0-vn(q+vec2(e,0.)))*.2*f; bump.z+=(n0-vn(q+vec2(0.,e)))*.2*f; q=wp*31.; n0=vn(q); f*=f; bump.x+=(n0-vn(q+vec2(e,0.)))*.14*f; bump.z+=(n0-vn(q+vec2(0.,e)))*.14*f; }
           normal=normalize(normal+(viewMatrix*vec4(bump,0.)).xyz);`)
         .replace('#include <opaque_fragment>', `
           { float f=1.-smoothstep(12.,55.,camD); vec2 q=vWp.xz*26.; vec2 id=floor(q); float r=h21(id); vec3 V=normalize(cameraPosition-vWp);
             float tw=fract(r*37.+dot(V,vec3(13.,7.,11.))*1.4); float spot=1.-smoothstep(.1,.42,length(fract(q)-.5));
             float lit=smoothstep(.25,.75,dot(outgoingLight,vec3(.33)));
-            outgoingLight+=vec3(1.,.95,.88)*step(.972,r)*smoothstep(.8,1.,tw)*spot*f*lit*1.8;
-            float rim=pow(1.-max(dot(normalize(vNormal),normalize(vViewPosition)),0.),3.); outgoingLight+=vec3(.10,.17,.30)*rim*.35; }
+            outgoingLight+=vec3(1.,.95,.88)*step(.965,r)*smoothstep(.8,1.,tw)*spot*f*lit*2.4*uSpark;
+            // Light travels a little way through snow: the turn into shade glows blue instead of going grey.
+            float wrap=1.-smoothstep(0.,.55,abs(dot(normal,normalize((viewMatrix*vec4(uSun,0.)).xyz))-.12)); outgoingLight+=uBlue*wrap; outgoingLight*=1.-min(groove_,1.)*vec3(.13,.085,.03);
+            // Loose snow streams over the ground with the wind.
+            vec2 b=vWp.xz-uBlow*3.; float dr=smoothstep(.52,.86,vn(b*vec2(.11,.9)+vn(vWp.xz*.35)*1.3)*.7+vn(b*vec2(.5,3.1))*.3)*uDrift; outgoingLight=mix(outgoingLight,outgoingLight*1.16+vec3(.035,.045,.06),dr*(1.-smoothstep(60.,160.,camD)));
+            float rim=pow(1.-max(dot(normalize(vNormal),normalize(vViewPosition)),0.),3.); outgoingLight+=uBlue*rim*.35; }
           #include <opaque_fragment>`);
     };
     m.customProgramCacheKey = () => `snow${track}`;
@@ -169,8 +200,8 @@ export class World {
 
   private mountains(): void {
     // Light and haze are baked into the colours, so distant ranges cost one cheap draw call.
-    const A = 300, R = 40, pos: number[] = [], col: number[] = [], idx: number[] = [], sun = new THREE.Vector3(...LOOK.sunDir).normalize();
-    const haze = new THREE.Color(LOOK.fog), n = new THREE.Vector3(), rl: number[] = [];
+    const A = 300, R = 40, pos: number[] = [], col: number[] = [], idx: number[] = [];
+    const n = new THREE.Vector3(), rl: number[] = [], nn: number[] = [];
     const H = (x: number, z: number): number => {
       const r = Math.hypot(x + 30, z - 40), e = smooth(390, 1700, r); let s = 0, a = 1, f = 0.00125, px = x + 900, pz = z - 300;
       for (let i = 0; i < 6; i++) { const v = 1 - Math.abs(noise(px * f, pz * f) * 2 - 1); s += a * v * v; f *= 2.17; a *= 0.45; const t = px; px = px * 0.8 - pz * 0.6 + 311; pz = t * 0.6 + pz * 0.8 + 97; }
@@ -179,22 +210,23 @@ export class World {
     for (let j = 0; j <= R; j++) for (let i = 0; i <= A; i++) {
       const t = (i / A) * Math.PI * 2, r = 385 + 2100 * Math.pow(j / R, 1.35), x = -30 + Math.cos(t) * r, z = 40 + Math.sin(t) * r, h = H(x, z), e = 9;
       pos.push(x, h, z); n.set(H(x - e, z) - H(x + e, z), 2 * e, H(x, z - e) - H(x, z + e)).normalize();
-      const light = smooth(-0.05, 0.6, n.dot(sun)), rock = smooth(0.8, 0.62, n.y + (noise(x * 0.03, z * 0.03) - 0.5) * 0.22);
-      col.push(1, 1, 1); rl.push(rock, light, clamp(0.1 + smooth(300, 2400, r) * 0.46 + (1 - smooth(10, 170, h)) * 0.36, 0, 0.92));
+      nn.push(n.x, n.y, n.z); const rock = smooth(0.8, 0.62, n.y + (noise(x * 0.03, z * 0.03) - 0.5) * 0.22);
+      col.push(1, 1, 1); rl.push(rock, 0, clamp(0.1 + smooth(300, 2400, r) * 0.46 + (1 - smooth(10, 170, h)) * 0.36, 0, 0.92));
     }
     for (let j = 0; j < R; j++) for (let i = 0; i < A; i++) { const a = j * (A + 1) + i, b = a + A + 1; idx.push(a, a + 1, b, b, a + 1, b + 1); }
     const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3)); g.setIndex(idx);
     const mm = new THREE.MeshBasicMaterial({ vertexColors: true, fog: false, side: THREE.DoubleSide });
     // Cliffs, gullies and snow fields come from noise in the shader, so the distant mesh can stay small.
     mm.onBeforeCompile = (s) => {
+      Object.assign(s.uniforms, this.mountain_);
       s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nattribute vec3 rl; varying vec3 vRl,vMw;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvRl=rl; vMw=position;');
-      s.fragmentShader = s.fragmentShader.replace('#include <common>', `#include <common>\nvarying vec3 vRl,vMw; ${NOISE_GLSL}\nfloat f3(vec2 p){ return vn(p)*.5+vn(p*2.1+7.)*.27+vn(p*4.3+3.)*.15+vn(p*9.1)*.08; }`)
+      s.fragmentShader = s.fragmentShader.replace('#include <common>', `#include <common>\nvarying vec3 vRl,vMw; uniform vec3 mLit,mShade,mFog; uniform float mHaze; ${NOISE_GLSL}\nfloat f3(vec2 p){ return vn(p)*.5+vn(p*2.1+7.)*.27+vn(p*4.3+3.)*.15+vn(p*9.1)*.08; }`)
         .replace('#include <color_fragment>', `#include <color_fragment>
           { vec2 q=vec2(vMw.x+vMw.z*.35,vMw.z-vMw.x*.35)*.017; float strata=f3(vec2(q.x*2.2+q.y,vMw.y*.05+q.y*1.5)), gully=f3(vec2(q.x*3.4-q.y*2.,vMw.y*.012));
             float rock=smoothstep(.42,.6,vRl.x*.62+(strata-.5)*.95+(gully-.5)*.55+.12); float li=clamp(vRl.y+(gully-.5)*.75+(strata-.5)*.25,0.,1.);
-            vec3 sn=mix(vec3(.21,.37,.71),vec3(1.,.90,.77),li), rk=mix(vec3(.055,.095,.20),vec3(.34,.28,.26),li)*(.65+strata*.7); vec3 cc=mix(sn,rk,rock); diffuseColor.rgb=mix(cc,vec3(${haze.r.toFixed(4)},${haze.g.toFixed(4)},${haze.b.toFixed(4)}),vRl.z); }`);
+            vec3 sn=mix(mShade,mLit,li), rk=mix(vec3(.26,.255,.28)*mShade,vec3(.33,.30,.31)*mLit,li)*(.65+strata*.7); vec3 cc=mix(sn,rk,rock); diffuseColor.rgb=mix(cc,mFog,clamp(vRl.z*mHaze,0.,.97)); }`);
     };
-    g.setAttribute('rl', new THREE.Float32BufferAttribute(rl, 3)); this.group.add(new THREE.Mesh(g, mm));
+    this.peakRl = new THREE.Float32BufferAttribute(rl, 3); this.peakN = new Float32Array(nn); g.setAttribute('rl', this.peakRl); this.group.add(new THREE.Mesh(g, mm));
   }
 
   private forest(): void {
@@ -204,7 +236,7 @@ export class World {
       const far = Math.hypot(px + 30, pz - 40);
       if (far > 370) continue;
       const g = this.ground(px, pz);
-      if (g.dist < g.half + 4.5) continue;
+      if (g.dist < g.half + 4.5 || this.crowd.occupied(px, pz)) continue;
       if (px > -124 && px < 52 && pz > -80 && pz < 45) continue;
       const density = 0.24 + 0.66 * smooth(0.36, 0.56, fbm(px * 0.017, pz * 0.017 + 40)) + (g.dist < 26 ? 0.12 : 0);
       if (keep > density * (far > 230 ? 0.55 : 0.92)) continue;
@@ -240,7 +272,7 @@ export class World {
   }
 
   private stadium(): void {
-    const parts: THREE.BufferGeometry[] = [], panels: THREE.BufferGeometry[] = [], signs: THREE.BufferGeometry[] = [];
+    const win: THREE.BufferGeometry[] = [], parts: THREE.BufferGeometry[] = [], panels: THREE.BufferGeometry[] = [], signs: THREE.BufferGeometry[] = [];
     const add = (w: number, h: number, d: number, x: number, y: number, z: number, col: string): void => { parts.push(paint(box(w, h, d, x, y, z), col)); };
     const sign = (w: number, h: number, u0: number, v0: number, u1: number, v1: number, x: number, y: number, z: number, ry: number): void => {
       const g = new THREE.PlaneGeometry(w, h), uv = g.getAttribute('uv');
@@ -252,14 +284,15 @@ export class World {
     };
     // Grandstand with roof.
     const sx = 4, sw = 84;
-    for (let r = 0; r < 7; r++) add(sw, 0.55 + r * 0.55, 1.1, sx, (0.55 + r * 0.55) / 2, 31.5 + r * 1.1, r % 2 ? '#7d8ca3' : '#8b9ab0');
-    add(sw, 9.4, 0.5, sx, 4.7, 39.6, '#33425b');
-    add(sw + 3, 0.35, 11, sx, 9.5, 35.4, '#e9eff7'); add(sw + 3, 0.7, 0.3, sx, 9.2, 29.9, '#ff5a1f'); add(sw + 2.6, 0.12, 10.6, sx, 9.26, 35.4, '#29364c');
-    for (let i = 0; i <= 7; i++) add(0.28, 9.2, 0.28, sx - sw / 2 + 1 + i * ((sw - 2) / 7), 4.6, 39, '#2a364a');
+    parts.push(...this.crowd.structure);
+    for (let r = 0; r < 10; r++) add(sw, 0.55 + r * 0.55, 1.1, sx, (0.55 + r * 0.55) / 2, 31.5 + r * 1.1, r % 2 ? '#7d8ca3' : '#8b9ab0');
+    add(sw, 9.4, 0.5, sx, 4.7, 42.8, '#33425b');
+    add(sw + 3, 0.35, 14.2, sx, 9.5, 37, '#e9eff7'); add(sw + 3, 0.7, 0.3, sx, 9.2, 29.9, '#ff5a1f'); add(sw + 2.6, 0.12, 13.8, sx, 9.26, 37, '#29364c');
+    for (let i = 0; i <= 7; i++) add(0.28, 9.2, 0.28, sx - sw / 2 + 1 + i * ((sw - 2) / 7), 4.6, 42.4, '#2a364a');
     for (let i = 0; i < 13; i++) board(sx - sw / 2 + 3.5 + i * 6.4, 0.55, 30.7, Math.PI, i, false);
     // Timing tower and team cabins.
     add(9, 5, 7, 38, 2.5, 20, '#7b4f35'); add(9.8, 0.5, 7.8, 38, 5.2, 20, '#f2f6fb'); add(7.6, 3.2, 6, 38, 7, 20, '#25324a'); add(7.7, 1.5, 6.1, 38, 7.3, 20, '#9cc7e8'); add(8.6, 0.5, 7, 38, 8.8, 20, '#f2f6fb');
-    for (let i = 0; i < 6; i++) { const x = -112 + i * 11; add(8, 2.9, 5, x, 1.45, 29, ['#8a4b33', '#6d4531', '#9a5a3a'][i % 3]!); add(1.1, 2, 0.1, x - 2, 1, 26.45, '#2c1d15'); add(1.6, 1, 0.1, x + 1.6, 1.7, 26.45, '#ffd792');
+    for (let i = 0; i < 6; i++) { const x = -112 + i * 11; add(8, 2.9, 5, x, 1.45, 29, ['#8a4b33', '#6d4531', '#9a5a3a'][i % 3]!); add(1.1, 2, 0.1, x - 2, 1, 26.45, '#2c1d15'); win.push(box(1.5, 0.9, 0.06, x + 1.6, 1.7, 26.43)); add(1.75, 1.15, 0.1, x + 1.6, 1.7, 26.47, '#e8eef6');
       for (const s of [-1, 1]) parts.push(paint(new THREE.BoxGeometry(8.8, 0.36, 3.5).rotateX(s * 0.5).translate(x, 3.5, 29 + s * 1.5), '#f4f8fd')); add(0.6, 1.4, 0.6, x + 2.6, 4.3, 30, '#54433b'); }
     // Finish arch.
     for (const z of [-9.4, 9.4]) { add(0.9, 6.4, 0.9, 0, 3.2, z, '#10233f'); add(1.3, 0.5, 1.3, 0, 0.2, z, '#ff5a1f'); }
@@ -276,6 +309,15 @@ export class World {
         const g0 = signs.length; board(0, 0, 0, 0, k, false); const g = signs[g0]!; g.rotateZ(side > 0 ? -tilt : tilt).rotateY(a).translate(p.x, p.y + 0.12, p.z);
         const back = box(6, 0.9, 0.08, 0, 0.5, -0.06).rotateZ(side > 0 ? -tilt : tilt).rotateY(a).translate(p.x, p.y + 0.12, p.z); parts.push(paint(back, '#c7d2e2'));
       }
+    // Wooden fence through the forest, foam wedges that mark the edge, and big boards on posts.
+    for (const [from, to, side] of [[64, 148, 1], [70, 182, -1], [296, 392, -1], [344, 430, 1], [516, 558, -1]] as const) for (let s: number = from; s < to; s += 2.6) {
+      const at = (u: number): [number, number, number] => { c.point(u, side * (c.at(c.half, u) + 2.1), p); return [p.x, p.y, p.z]; }, a = at(s), b = at(s + 2.6), len = Math.hypot(b[0] - a[0], b[2] - a[2]), yaw = Math.atan2(-(b[2] - a[2]), b[0] - a[0]), roll = Math.atan2(b[1] - a[1], len), v = 0.9 + 0.1 * ((s * 7.3) % 1);
+      parts.push(paint(box(0.13, 1.35, 0.13).rotateY(yaw).translate(a[0], a[1] + 0.55, a[2]), '#6a4a2f'), paint(box(0.17, 0.07, 0.17).rotateY(yaw).translate(a[0], a[1] + 1.26, a[2]), '#f2f6fb')); for (const h of [0.42, 0.75, 1.08]) parts.push(paint(box(len + 0.1, 0.14 * v, 0.045, len / 2, 0, -0.08).rotateZ(roll).rotateY(yaw).translate(a[0], a[1] + h, a[2]), h > 1 ? '#7a5738' : '#6f4e32'));
+    }
+    const foam = merge([paint(new THREE.CylinderGeometry(0.17, 0.25, 0.3, 4, 1).rotateY(Math.PI / 4).scale(2.6, 1, 0.8).translate(0, 0.15, 0), '#20242c'), paint(new THREE.CylinderGeometry(0.19, 0.2, 0.06, 4, 1).rotateY(Math.PI / 4).scale(2.6, 1, 0.8).translate(0, 0.265, 0), '#ff5a1f'), paint(box(0.4, 0.02, 0.1, 0, 0.305, 0), '#eef3fa')]);
+    for (let s = 68; s < 612; s += 13) for (const side of [-1, 1]) { c.point(s + (side > 0 ? 6 : 0), side * (c.at(c.half, s) + 0.5), p); parts.push(foam.clone().rotateZ(p.slope).rotateY(Math.atan2(-p.tz, p.tx)).translate(p.x, Math.max(p.y, this.ground(p.x, p.z).h) + 0.07, p.z)); }
+    for (const [s, side, k0] of [[72, 1, 0], [128, 1, 3], [336, -1, 5], [372, 1, 6], [420, 1, 2], [534, 1, 1], [560, 1, 4]] as const) { const d = side * (c.at(c.half, s) + 5.2); c.point(s, d, p); const y = this.ground(p.x, p.z).h, a = Math.atan2(-p.tx * 0.75 - side * p.tz * -0.66, -p.tz * 0.75 + side * -p.tx * 0.66), r = k0 * 96 / 1024;
+      sign(6.4, 1.9, 0, r, 0.49, r + 96 / 1024, p.x, y + 2.3, p.z, a); parts.push(paint(box(6.6, 2.1, 0.1, 0, 0, -0.08).rotateY(a).translate(p.x, y + 2.3, p.z), '#e9eef5')); for (const o of [-2.6, 2.6]) parts.push(paint(box(0.12, 3, 0.12, o, 0, -0.2).rotateY(a).translate(p.x, y + 1, p.z), '#5a6675')); }
     // Safety net at the hairpin.
     for (let s = 446; s < 506; s += 2.2) { c.point(s, -(c.at(c.half, s) + 2.6), p); parts.push(paint(new THREE.CylinderGeometry(0.05, 0.05, 2.1, 5).translate(p.x, p.y + 1, p.z), '#ff5a1f')); c.point(s + 1.1, -(c.at(c.half, s) + 2.6), p); const a = Math.atan2(-p.tz, p.tx); for (let r = 0; r < 4; r++) parts.push(paint(box(2.3, 0.06, 0.03).rotateY(a).translate(p.x, p.y + 1.1 + r * 0.26, p.z), '#ff7a45')); }
     // Range: mats, target houses, lane numbers.
@@ -291,7 +333,7 @@ export class World {
     this.group.add(new THREE.Mesh(merge(panels), new THREE.MeshBasicMaterial({ vertexColors: true })));
     const m = new THREE.Mesh(merge(parts), this.builtMaterial()); m.castShadow = true; m.receiveShadow = true;
     const sg = new THREE.Mesh(merge(signs), new THREE.MeshStandardMaterial({ map: this.bannerTexture(), roughness: 0.6, side: THREE.FrontSide })); sg.receiveShadow = true;
-    this.group.add(m, sg);
+    this.group.add(m, sg, new THREE.Mesh(merge(win), this.windows));
   }
 
   /** Wooden walls get planks and grain, roofs get lumpy snow, everything else gets slight wear. */
@@ -358,43 +400,6 @@ export class World {
     if (dirty) this.covers.instanceMatrix.needsUpdate = true;
   }
 
-  private crowd(): void {
-    const g = merge([
-      paint(new THREE.CapsuleGeometry(0.21, 0.42, 1, 6).scale(1, 1, 0.75).translate(0, 1.12, 0), '#ffffff', 1),
-      paint(new THREE.CylinderGeometry(0.17, 0.13, 0.8, 5, 1, true).translate(0, 0.42, 0), '#28303d'),
-      paint(new THREE.SphereGeometry(0.125, 6, 4).translate(0, 1.6, 0.02), '#e2b596'),
-      paint(new THREE.SphereGeometry(0.142, 6, 3, 0, 6.3, 0, 1.6).translate(0, 1.64, 0), '#ffffff', 2),
-      paint(new THREE.CylinderGeometry(0.065, 0.05, 0.52, 4, 1).rotateZ(0.5).translate(0.32, 1.32, 0.05), '#ffffff', 1.25),
-      paint(new THREE.CylinderGeometry(0.065, 0.05, 0.52, 4, 1).rotateZ(-0.35).translate(-0.27, 1.02, 0.08), '#ffffff', 1),
-    ]);
-    const spots: number[][] = [], rng = new Rng(5), c = this.course, p = this.p;
-    for (let r = 0; r < 7; r++) for (let x = -37; x < 45; x += 0.72) if (rng.next() < 0.8) spots.push([x + rng.range(-0.12, 0.12), 0.55 + r * 0.55, 31.5 + r * 1.1, Math.PI + rng.range(-0.3, 0.3)]);
-    for (const [from, to, side, rows, prob] of [[10, 62, -1, 2, 0.6], [185, 290, 1, 3, 0.75], [185, 290, -1, 2, 0.65], [436, 512, -1, 3, 0.8], [562, 612, -1, 2, 0.6]] as [number, number, number, number, number][])
-      for (let s = from; s < to; s += 0.8) for (let r = 0; r < rows; r++) if (rng.next() < prob) {
-        const d = side * (c.at(c.half, s) + 3.2 + r * 0.95 + rng.range(-0.2, 0.2)); c.point(s, d, p);
-        spots.push([p.x, p.y + 0.1, p.z, Math.atan2(side * p.tz, -side * p.tx) + rng.range(-0.4, 0.4)]);
-      }
-    // Shuffle so that lower quality thins the crowd evenly.
-    for (let i = spots.length - 1; i > 0; i--) { const j = rng.int(i + 1), t = spots[i]!; spots[i] = spots[j]!; spots[j] = t; }
-    const n = spots.length, { a, b } = instancedColors(g, n), jackets = ['#c8262f', '#1f5fb8', '#f0b323', '#157a5a', '#e8ecf2', '#2b3140', '#e2632b', '#6c3f94', '#2aa3c7'].map((x) => new THREE.Color(x));
-    const mat = partMaterial({ roughness: 0.85 }, 'float ph=fract(sin(dot(instanceMatrix[3].xz,vec2(12.9,78.2)))*43758.5)*6.28; float e=.25+cheer; /* two in three keep an arm down until there is something to cheer */ if(fract(part)>.2&&ph>2.1){ float an=2.5*(1.-min(1.,cheer*1.4)),ca=cos(an),sa=sin(an); vec2 q=transformed.yz-vec2(1.33,0.); transformed.yz=vec2(1.33,0.)+vec2(q.x*ca-q.y*sa,q.x*sa+q.y*ca); vec3 nn=vec3(normal.x,normal.y*ca-normal.z*sa,normal.y*sa+normal.z*ca); vNormal=normalize(normalMatrix*(mat3(instanceMatrix)*nn)); } transformed.y+=abs(sin(time*(3.2+ph*.25)+ph))*.16*e*step(.02,position.y); transformed.x+=sin(time*2.+ph)*.05*e*position.y;', { time: this.time, cheer: this.cheer });
-    this.crowdMesh = new THREE.InstancedMesh(g, mat, n); this.crowdTotal = n;
-    const q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0), v = new THREE.Vector3(), s3 = new THREE.Vector3();
-    spots.forEach((s, i) => { const k = rng.range(0.92, 1.08); this.m4.compose(v.set(s[0]!, s[1]!, s[2]!), q.setFromAxisAngle(up, s[3]!), s3.set(k, k, k)); this.crowdMesh.setMatrixAt(i, this.m4); const j = jackets[rng.int(9)]!, h = jackets[rng.int(9)]!; a.setXYZ(i, j.r, j.g, j.b); b.setXYZ(i, h.r, h.g, h.b); });
-    this.crowdMesh.frustumCulled = false; this.crowdMesh.receiveShadow = true; this.group.add(this.crowdMesh);
-    const near = spectatorGeometry(paint), nb = instancedColors(near, CROWD_NEAR); this.closeMesh = new THREE.InstancedMesh(near, mat, CROWD_NEAR); this.closeMesh.frustumCulled = false; this.closeMesh.receiveShadow = true; this.closeMesh.count = 0; this.group.add(this.closeMesh); this.closeA = nb.a; this.closeB = nb.b; this.crowdBase = (this.crowdMesh.instanceMatrix.array as Float32Array).slice(); this.crowdCol = new Float32Array(n * 6); for (let i = 0; i < n; i++) this.crowdCol.set([a.getX(i), a.getY(i), a.getZ(i), b.getX(i), b.getY(i), b.getZ(i)], i * 6);
-  }
-  /** Four times a second: the nearest people become detailed, far away sections are left out. */
-  private crowdLod(cam: THREE.Vector3, dir: THREE.Vector3): void {
-    const B = this.crowdBase, M = this.crowdMesh.instanceMatrix.array as Float32Array, a = this.crowdMesh.geometry.getAttribute('iA'), b = this.crowdMesh.geometry.getAttribute('iB'), A = this.crowdCol, total = Math.floor(this.crowdTotal * this.crowdShare); let n = 0, m = 0;
-    for (let i = 0; i < total; i++) {
-      const o = i * 16, c = i * 6, ox = B[o + 12]! - cam.x, oz = B[o + 14]! - cam.z, d = Math.hypot(ox, oz); if (d > 170 || (d > 6 && ox * dir.x + oz * dir.z < d * 0.3)) continue;
-      if (d < 20 && n < CROWD_NEAR) { this.closeMesh.setMatrixAt(n, this.m4.fromArray(B, o)); this.closeA.setXYZ(n, A[c]!, A[c + 1]!, A[c + 2]!); this.closeB.setXYZ(n, A[c + 3]!, A[c + 4]!, A[c + 5]!); n++; }
-      else { for (let k = 0; k < 16; k++) M[m * 16 + k] = B[o + k]!; a.setXYZ(m, A[c]!, A[c + 1]!, A[c + 2]!); b.setXYZ(m, A[c + 3]!, A[c + 4]!, A[c + 5]!); m++; }
-    }
-    this.crowdMesh.count = m; this.closeMesh.count = n; this.closeMesh.visible = n > 0; this.crowdMesh.visible = m > 0; for (const x of [this.closeMesh.instanceMatrix, this.crowdMesh.instanceMatrix, this.closeA, this.closeB, a, b]) x.needsUpdate = true;
-  }
-
   private flags(): void {
     const g = new THREE.PlaneGeometry(1, 0.667, 10, 3).translate(0.5, 0, 0), poles: THREE.BufferGeometry[] = [], spots: [number, number, number, number, number][] = [];
     COUNTRIES.forEach((_, i) => { const x = -108 + i * 4; spots.push([x, 7.2, 26 - 0, 2.1, i]); poles.push(paint(new THREE.CylinderGeometry(0.05, 0.06, 8, 6).translate(x, 4, 26), '#dfe6ef')); });
@@ -420,14 +425,15 @@ export class World {
   }
 
   setQuality(q: Quality): void {
-    const Q = QUALITY[q]; this.treeNear = Q.treeNear; this.crowdShare = Q.crowd; this.lodT = 0;
+    const Q = QUALITY[q]; this.treeNear = Q.treeNear; this.crowd.share = Q.crowd; this.crowd.closeMax = Q.crowdNear;
     if (this.sun.shadow.mapSize.x !== Q.shadow) { this.sun.shadow.mapSize.set(Q.shadow, Q.shadow); this.sun.shadow.map?.dispose(); this.sun.shadow.map = null; }
   }
 
-  update(dt: number, focus: THREE.Vector3, cam: THREE.Vector3, dir: THREE.Vector3, scoped: boolean): void {
+  update(dt: number, focus: THREE.Vector3, cam: THREE.Vector3, dir: THREE.Vector3, scoped: boolean, hero: THREE.Vector3): void {
     this.time.value += dt; this.cheer.value = Math.max(0, this.cheer.value - dt * 0.4);
-    this.updateCovers(dt); this.lodT -= dt; if (scoped) { this.crowdMesh.visible = this.closeMesh.visible = false; this.lodT = 0; } else if (this.lodT <= 0 || this.lodDir.dot(dir) < 0.97 || this.lodAt.distanceToSquared(cam) > 16) { this.lodT = 0.25; this.lodDir.copy(dir); this.lodAt.copy(cam); this.crowdLod(cam, dir); }
-    const d = LOOK.sunDir, l = Math.hypot(...d), step = 0.5;
+    this.updateCovers(dt); this.crowd.update(dt, cam, dir, scoped, hero);
+    this.snow_.uBlow.value.x += (this.wind.value * 0.9 + this.light.snow[2]) * dt; this.snow_.uBlow.value.y += dt * 0.12;
+    const d = this.light.sunDir, l = Math.hypot(...d), step = 0.5;
     // Snap the shadow camera so that shadow edges do not swim.
     const fx = Math.round(focus.x / step) * step, fy = Math.round(focus.y / step) * step, fz = Math.round(focus.z / step) * step;
     this.sun.target.position.set(fx, fy, fz); this.sun.position.set(fx + (d[0] / l) * 150, fy + (d[1] / l) * 150, fz + (d[2] / l) * 150);

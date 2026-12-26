@@ -1,4 +1,4 @@
-import type { Quality } from '../render/look';
+import type { Light, Quality } from '../render/look';
 import type { Difficulty } from './tuning';
 
 export const ACTIONS = ['effortUp', 'effortDown', 'left', 'right', 'push', 'tuck', 'fire', 'clickLeft', 'clickRight', 'camera'] as const;
@@ -11,17 +11,18 @@ export const DEFAULT_KEYS: Record<Action, string> = { effortUp: 'KeyW', effortDo
 
 export interface Save {
   version: number;
-  quality: Quality; volume: number; autoRhythm: boolean; sensitivity: number; theme: 'dark' | 'light'; reducedMotion: boolean;
+  quality: Quality; light: Light; volume: number; autoRhythm: boolean; sensitivity: number; theme: 'dark' | 'light'; reducedMotion: boolean;
   keys: Record<Action, string>;
   name: string; country: string; difficulty: Difficulty; tutorialDone: boolean; races: number;
   best: Partial<Record<Difficulty, { time: number; rank: number }>>;
 }
-export const SAVE_VERSION = 2;
-export const defaults = (): Save => ({ version: SAVE_VERSION, quality: 'medium', volume: 0.8, autoRhythm: false, sensitivity: 1, theme: 'dark', reducedMotion: false, keys: { ...DEFAULT_KEYS }, name: 'Alex Winter', country: 'BUL', difficulty: 'easy', tutorialDone: false, races: 0, best: {} });
+export const SAVE_VERSION = 3;
+export const defaults = (): Save => ({ version: SAVE_VERSION, quality: 'medium', light: 'morning', volume: 0.8, autoRhythm: false, sensitivity: 1, theme: 'dark', reducedMotion: false, keys: { ...DEFAULT_KEYS }, name: 'Alex Winter', country: 'BUL', difficulty: 'easy', tutorialDone: false, races: 0, best: {} });
 
 /** Step n upgrades a save from version n to n + 1. */
 const MIGRATIONS: Record<number, (s: Record<string, unknown>) => void> = {
   1: (s) => { s.reducedMotion ??= false; s.races ??= 0; },
+  2: (s) => { s.light ??= 'morning'; },
 };
 export function migrate(raw: unknown): Save {
   const base = defaults();

@@ -1,3 +1,4 @@
+import { readdirSync } from 'node:fs';
 import { readFile, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import type { Plugin } from 'vite';
@@ -23,4 +24,13 @@ function tuningExport(): Plugin {
   };
 }
 
-export default defineConfig({ base: './', plugins: [tuningExport()], build: { target: 'es2022', chunkSizeWarningLimit: 1200 }, test: { include: ['tests/**/*.test.ts'], testTimeout: 120000 } });
+/** Tells the game which optional character files are in public/models, so nobody has to edit a list. */
+function modelList(): Plugin {
+  const dir = fileURLToPath(new URL('./public/models', import.meta.url)), list = (): string => { let f: string[] = []; try { f = readdirSync(dir).filter((x) => /\.(glb|gltf|fbx)$/i.test(x)); } catch { /* folder removed: no optional files */ } return JSON.stringify({ files: f }); };
+  return {
+    name: 'model-list', configureServer(s) { s.middlewares.use('/models/models.json', (_q, r) => { r.setHeader('content-type', 'application/json'); r.end(list()); }); },
+    generateBundle() { this.emitFile({ type: 'asset', fileName: 'models/models.json', source: list() }); },
+  };
+}
+
+export default defineConfig({ base: './', plugins: [tuningExport(), modelList()], build: { target: 'es2022', chunkSizeWarningLimit: 1200 }, test: { include: ['tests/**/*.test.ts'], testTimeout: 120000 } });

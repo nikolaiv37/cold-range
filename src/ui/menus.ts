@@ -1,6 +1,7 @@
 import { COUNTRIES, countryByCode } from '../data/countries';
 import { ACTIONS, ACTION_LABELS, DEFAULT_KEYS, keyName, type Save } from '../data/store';
 import { flagUrl } from '../render/flags';
+import { LIGHT_NAMES } from '../render/look';
 import type { Race } from '../sim/race';
 import { clock, el, esc, gapText, ordinal } from './hud';
 
@@ -35,9 +36,11 @@ export class Menus {
       <div class="row" style="border:0;padding-bottom:0"><div>Country</div><div data-k="cn" style="font-weight:700">${countryByCode(s.country).name}</div></div><div class="countries">${COUNTRIES.map((c) => `<button class="country ${c.code === s.country ? 'on' : ''}" data-c="${c.code}" title="${c.name}"><img src="${flagUrl(c)}" alt="">${c.code}</button>`).join('')}</div>
       <div class="row"><div>Rivals<small data-k="diff"></small></div><div class="seg" data-seg="d"></div></div>
       <div class="row"><div>Rhythm<small>Timing pushes yourself is faster if you are good at it.</small></div><div class="seg" data-seg="r"></div></div>
+      <div class="row"><div>Conditions<small>Changes what you see, not the speed or the wind.</small></div><div class="seg" data-seg="l"></div></div>
       <div class="row"><div>Race<small>3 laps of 750 m, prone and standing. Each miss is a 75 m penalty loop.</small></div><div class="num" data-k="best" style="text-align:right;font-weight:700"></div></div>
       <div class="btns"><button class="btn main" data-a="go" data-focus>Start race</button><button class="btn" data-a="back">Back</button></div></div>`);
     const info = (): void => { const d = s.difficulty, b = s.best[d]; e.querySelector('[data-k="diff"]')!.textContent = { easy: 'Regional field. They tire and miss.', normal: 'International field. Mistakes cost places.', hard: 'The very best. You need a clean race.' }[d]; e.querySelector('[data-k="best"]')!.textContent = b ? `Best ${clock(b.time)} · ${b.rank}${ordinal(b.rank)}` : 'No best time yet'; };
+    this.seg(e, 'l', LIGHT_NAMES.map((k) => [k, { morning: 'Morning', golden: 'Sunset', overcast: 'Cloudy', storm: 'Storm', night: 'Night' }[k]] as [typeof k, string]), () => s.light, (v) => { s.light = v; });
     this.seg(e, 'd', [['easy', 'Easy'], ['normal', 'Normal'], ['hard', 'Hard']], () => s.difficulty, (v) => { s.difficulty = v; info(); }); this.seg(e, 'r', [['off', 'Manual'], ['on', 'Automatic']], () => (s.autoRhythm ? 'on' : 'off'), (v) => { s.autoRhythm = v === 'on'; }); info();
     const name = e.querySelector('input')!; name.addEventListener('input', () => { s.name = name.value.trim() || 'Alex Winter'; this.act.changed(); });
     e.querySelectorAll<HTMLElement>('.country').forEach((b) => b.addEventListener('click', () => { s.country = b.dataset.c!; e.querySelectorAll('.country').forEach((x) => x.classList.toggle('on', x === b)); e.querySelector('[data-k="cn"]')!.textContent = countryByCode(s.country).name; this.act.changed(); }));

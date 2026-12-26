@@ -1,0 +1,12 @@
+// Clicks through the menus like a player, picks Night, and looks at smaller windows and the photo finish.
+import { chromium } from '@playwright/test';
+const b = await chromium.launch({ channel: 'chrome', args: ['--use-angle=metal', '--enable-gpu', '--mute-audio'] }), p = await b.newPage({ viewport: { width: 1280, height: 720 } }), errs = [];
+p.on('console', (m) => { if (m.type() === 'error') errs.push(m.text()); }); p.on('pageerror', (e) => errs.push(String(e)));
+await p.goto(`http://localhost:${process.env.PORT ?? 5199}/`); await p.getByRole('button', { name: 'Race', exact: true }).click(); await p.getByRole('button', { name: 'Night', exact: true }).click(); await p.screenshot({ path: 'shots/ui-setup.png' });
+await p.getByRole('button', { name: 'Start race' }).click(); await p.evaluate(() => window.__game.skipTo(2, 640)); await p.waitForTimeout(1500);
+console.log('temperature', await p.locator('[data-k=temp]').textContent(), 'light', await p.evaluate(() => window.__game.raw.view.lightName)); await p.screenshot({ path: 'shots/ui-night720.png' });
+// The live standings must agree with the race itself.
+await p.evaluate(() => { const g = window.__game; g.auto('patient'); g.speed(12); }); await p.waitForFunction(() => { const r = window.__game.raw.race.player; return r.nextCheckpoint > 14 && r.phase === 'ski'; }, null, { timeout: 60000 }); await p.evaluate(() => window.__game.speed(1)); await p.waitForTimeout(900);
+console.log(JSON.stringify(await p.evaluate(() => { const r = window.__game.raw.race, s = r.standing(r.player); return { rank: s.rank, gap: s.gap.toFixed(1), chip: document.querySelector('[data-k=pos]').textContent, head: document.querySelector('.bhead').textContent, rows: [...document.querySelectorAll('.brow:not(.empty)')].map((e) => e.textContent) }; }))); await p.screenshot({ path: 'shots/ui-board.png' });
+await p.evaluate(() => { const r = window.__game.raw; r.view.setLight('morning'); r.view.world.crowd.startWave(); const c = r.race.player; void c; }); await p.evaluate(() => { const g = window.__game; g.start({ seed: 3 }); g.skipTo(3, 700); const r = g.raw.race, a = r.player, o = r.athletes.find((x) => x !== a && x.phase === 'ski') ?? r.athletes[12]; r.teleport(o, 2, a.s - 0.6, 7); o.d = -1.4; a.d = 1; });
+await p.waitForFunction(() => window.__game.state().player.phase === 'finished', null, { timeout: 15000, polling: 16 }); await p.screenshot({ path: 'shots/ui-photo.png' }); console.log('errors', errs); await b.close();

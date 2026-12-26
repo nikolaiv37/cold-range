@@ -12,24 +12,24 @@ import type { Race } from '../sim/race';
 import { AoPass } from './ao';
 import { Athletes } from './athletes';
 import { Effects } from './effects';
-import { LOOK, QUALITY, type Quality } from './look';
+import { LIGHTS, QUALITY, type Light, type Quality } from './look';
 import { TARGET_Y, World } from './world';
 
 export type CameraMode = 'chase' | 'close' | 'heli' | 'side';
 export const CAMERA_MODES: CameraMode[] = ['chase', 'close', 'heli', 'side'];
 const GRADE = {
-  uniforms: { tDiffuse: { value: null }, tight: { value: 0 }, warm: { value: 0 }, sat: { value: 1 }, blur: { value: 0 } },
+  uniforms: { tDiffuse: { value: null }, tint: { value: new THREE.Vector3(1, 1, 1) }, tight: { value: 0 }, warm: { value: 0 }, sat: { value: 1 }, blur: { value: 0 } },
   vertexShader: 'varying vec2 u; void main(){ u=uv; gl_Position=vec4(position.xy,0.,1.); }',
-  fragmentShader: `varying vec2 u; uniform sampler2D tDiffuse; uniform float tight,warm,sat,blur; void main(){ vec4 c=texture2D(tDiffuse,u);
+  fragmentShader: `varying vec2 u; uniform sampler2D tDiffuse; uniform vec3 tint; uniform float tight,warm,sat,blur; void main(){ vec4 c=texture2D(tDiffuse,u);
     if(blur>.001){ vec2 r=u-vec2(.5,.52); float e=smoothstep(.16,.75,length(r)); vec3 s=c.rgb; for(int i=1;i<7;i++) s+=texture2D(tDiffuse,u-r*blur*e*float(i)/6.).rgb; c.rgb=s/7.; } float l=dot(c.rgb,vec3(.3,.59,.11));
-    c.rgb=mix(vec3(l),c.rgb,1.12*sat); c.rgb*=mix(vec3(1.),vec3(1.1,1.02,.9),warm); c.rgb*=mix(vec3(.95,.99,1.07),vec3(1.012,1.,.985),smoothstep(.15,.85,l)); vec2 q=u-.5; c.rgb*=1.-dot(q,q)*(.42+tight*1.1); gl_FragColor=c; }`,
+    c.rgb=mix(vec3(l),c.rgb,1.12*sat); c.rgb*=mix(vec3(1.),vec3(1.1,1.02,.9),warm); c.rgb*=mix(vec3(.95,.99,1.07),vec3(1.012,1.,.985),smoothstep(.15,.85,l)); c.rgb*=tint; vec2 q=u-.5; c.rgb*=1.-dot(q,q)*(.42+tight*1.1); gl_FragColor=c; }`,
 };
 
 export class View {
   readonly renderer: THREE.WebGLRenderer; readonly scene = new THREE.Scene(); readonly camera = new THREE.PerspectiveCamera(58, 1, 0.3, 3200);
   readonly world: World; readonly athletes = new Athletes(); readonly effects: Effects;
   mode: CameraMode = 'chase'; quality: Quality = 'medium'; scope = 0; shake = 0; resolution = 1; frameMs = 16.7;
-  reducedShake = false;
+  reducedShake = false; lightName: Light = 'morning'; private env: THREE.WebGLRenderTarget | null = null;
   private face = new THREE.Vector3();
   private facing(cam: THREE.Camera): THREE.Vector3 { cam.getWorldDirection(this.face); this.face.y = 0; return this.face.normalize(); }
   /** development: look at the player from [angle, distance, height, aim height, field of view] */
@@ -44,27 +44,33 @@ export class View {
 
   constructor(canvas: HTMLCanvasElement, course: Course) {
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
-    const r = this.renderer; r.toneMapping = THREE.ACESFilmicToneMapping; r.toneMappingExposure = LOOK.exposure; r.shadowMap.enabled = true; r.shadowMap.type = THREE.PCFShadowMap; r.info.autoReset = false;
+    const r = this.renderer; r.toneMapping = THREE.ACESFilmicToneMapping; r.shadowMap.enabled = true; r.shadowMap.type = THREE.PCFShadowMap; r.info.autoReset = false;
     this.world = new World(this.scene, course, r); this.effects = new Effects(QUALITY.medium.flakes);
     this.scene.add(this.athletes.group, this.effects.group);
-    // The sky lights the scene: every surface picks up blue from above and warm light near the sun.
-    const pm = new THREE.PMREMGenerator(r), es = new THREE.Scene(); es.add(this.world.skyMesh.clone()); this.scene.environment = pm.fromScene(es, 0.02, 0.1, 100).texture; this.scene.environmentIntensity = LOOK.envIntensity; pm.dispose();
+    this.setLight('morning'); World.prepare(this.scene);
     this.athletes.onPush = (a, x, y, z, fx, fz, side) => { const near = Math.hypot(x - this.pos.x, z - this.pos.z) < 45; this.effects.push(a, x, y, z, fx, fz, side, course.at(course.slope, a.s) * (a.phase === 'penalty' ? 0 : 1), near); };
     this.setQuality('medium');
   }
+  /** Changes time of day and weather. The sky itself then lights the scene from all sides. */
+  setLight(k: Light): void {
+    this.lightName = k; const L = LIGHTS[k], r = this.renderer; r.toneMappingExposure = L.exposure; this.world.setLight(L); this.effects.setLight(L); this.applyFlakes();
+    const pm = new THREE.PMREMGenerator(r), es = new THREE.Scene(); es.add(this.world.skyMesh.clone()); const old = this.env; this.env = pm.fromScene(es, 0.02, 0.1, 100); this.scene.environment = this.env.texture; this.scene.environmentIntensity = L.env; old?.dispose(); pm.dispose();
+    this.grade?.uniforms.tint!.value.set(...L.tint);
+  }
+  private applyFlakes(): void { this.effects.setFlakes(Math.round(QUALITY[this.quality].flakes * LIGHTS[this.lightName].snow[0])); }
   setRace(race: Race): void { this.race = race; this.athletes.setRace(race); this.effects.reset(); for (let l = 0; l < T.course.lanes; l++) for (let i = 0; i < 5; i++) this.world.setTarget(l, i, false); this.cut(); this.scope = 0; }
   cut(): void { this.snap = true; }
   /** a short widening of the picture, used when passing somebody */
   surge(k: number): void { if (!this.reducedShake) this.kickFov = k; }
 
   setQuality(q: Quality): void {
-    this.quality = q; const Q = QUALITY[q]; this.world.setQuality(q); this.effects.setFlakes(Q.flakes);
+    this.quality = q; const Q = QUALITY[q]; this.world.setQuality(q); this.applyFlakes();
     this.composer?.dispose();
     const rt = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, samples: Q.msaa, depthTexture: Q.ao ? new THREE.DepthTexture(4, 4) : null });
     this.composer = new EffectComposer(this.renderer, rt); this.composer.addPass(new RenderPass(this.scene, this.camera));
     if (Q.ao) this.composer.addPass(new AoPass(this.camera));
     if (Q.bloom) this.composer.addPass(new UnrealBloomPass(new THREE.Vector2(256, 256), 0.2, 0.5, 2.2));
-    this.composer.addPass(new OutputPass()); this.grade = new ShaderPass(GRADE); this.composer.addPass(this.grade);
+    this.composer.addPass(new OutputPass()); this.grade = new ShaderPass(GRADE); this.composer.addPass(this.grade); this.grade.uniforms.tint!.value.set(...LIGHTS[this.lightName].tint);
     this.w = 0; this.resolution = 1; this.resize();
   }
   private resize(): void {
@@ -152,16 +158,21 @@ export class View {
       if (!menu && a && !this.reducedShake && !replay && this.mode !== 'side') { const K = T.camera; cam.rotateZ(-clamp((a.phase === 'ski' ? race.course.at(race.course.k, a.s) : 0) * a.v * a.v * K.roll, -K.rollMax, K.rollMax) + (a.crashT > T.corner.crashTime - 0.9 ? Math.sin((T.corner.crashTime - a.crashT) * 9) * 0.16 : 0)); }
     }
     this.shake = Math.max(0, this.shake - dt * 2.4);
-    cam.fov = fov; cam.updateProjectionMatrix(); cam.updateMatrixWorld();
+    cam.fov = fov; cam.updateProjectionMatrix();
+    // Slides the picture up a little, so that the skis stay clear of the standings at the bottom.
+    if (!menu && !replay && !this.inspect && this.mode !== 'heli') { cam.projectionMatrix.elements[9]! -= T.camera.lift * (1 - this.scope); cam.projectionMatrixInverse.copy(cam.projectionMatrix).invert(); }
+    cam.updateMatrixWorld();
     this.athletes.hidePlayer = this.scope > 0.5; this.world.showZone(a && this.scope > 0.5 && !a.shoot.standing ? a.shoot.lane : -1);
     this.athletes.update(race, alpha, dt, this.time, cam.position, this.facing(cam), this.scope > 0.3 ? 1 : Math.max(0.3, Math.tan((cam.fov * Math.PI) / 360) / 0.55));
     if (!paused) this.particles(race, dt, cam.position);
     this.world.wind.value += (race.wind - this.world.wind.value) * Math.min(1, dt * 4);
-    this.world.update(dt, this.focus, cam.position, this.face, this.scope > 0.8);
+    this.world.update(dt, this.focus, cam.position, this.face, this.scope > 0.8, a ? this.athletes.position(a.id, this.hp) : this.focus);
+    this.world.life.update(dt, race, race.wind, this.h * this.renderer.getPixelRatio(), menu || !!replay);
     // The fifth shot: the crowd stands still.
     const wantHush = !menu && !replay && a && a.phase === 'shoot' && a.shoot.shots === 4 && a.shoot.bolt < 0.5 ? 1 : 0; this.hush += (wantHush - this.hush) * Math.min(1, dt * (wantHush ? T.feel.hushIn : 9)); if (this.hush > 0.05) this.world.cheer.value = lerp(this.world.cheer.value, -0.24, this.hush);
     this.dull = Math.max(0, this.dull - dt * T.feel.missFade); this.glow = Math.max(0, this.glow - dt * T.feel.cleanFade);
     this.feelSpeed(dt, a, menu || !!replay); this.effects.setSnowVisible(this.scope < 0.5);
+    this.world.lamps.update(this.h * this.renderer.getPixelRatio());
     this.effects.update(paused ? 0 : dt, cam.position, race.wind, this.h * this.renderer.getPixelRatio());
     this.grade.uniforms.tight!.value = !menu && a && a.phase !== 'wait' ? clamp((a.pulse - 150) / 45, 0, 1) * (0.5 + 0.5 * Math.exp(-a.heart * 5)) * 0.7 + this.hush * (0.75 + 0.35 * a.shoot.heartKick) : 0;
     this.renderer.info.reset(); this.composer.render(dt);

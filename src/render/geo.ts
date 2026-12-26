@@ -26,7 +26,7 @@ export function partMaterial(params: THREE.MeshStandardMaterialParameters = {}, 
     Object.assign(s.uniforms, uniforms);
     s.vertexShader = s.vertexShader
       .replace('#include <common>', `#include <common>\nattribute float part; attribute vec3 iA; attribute vec3 iB; ${Object.keys(uniforms).map((u) => `uniform float ${u};`).join(' ')}`)
-      .replace('#include <color_vertex>', '#include <color_vertex>\nif (part > 1.5) vColor.rgb *= iB; else if (part > 0.5) vColor.rgb *= iA;')
+      .replace('#include <color_vertex>', '#include <color_vertex>\nif (part > 1.5) vColor.rgb *= iB - vec3(floor(iB.x * .5) * 2., 0., 0.); else if (part > 0.5) vColor.rgb *= iA;')
       .replace('#include <begin_vertex>', `#include <begin_vertex>\n${vertexExtra}`);
   };
   m.customProgramCacheKey = () => `part${vertexExtra.length}`;

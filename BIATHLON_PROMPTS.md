@@ -182,6 +182,8 @@ Raise the image to the level of a premium indie game.
 
 Produce a screenshot set of 12 fixed shots. Critique each like a strict art director, improve, and repeat three times.
 
+Last step, added by the player: make the game look as close as possible to the reference picture and to real life. A much bigger, livelier crowd, live standings, television-style graphics and more detail everywhere.
+
 ---
 
 # PROMPT 4: RIVALS WITH CHARACTER

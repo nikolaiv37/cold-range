@@ -6,7 +6,7 @@ function branchTexture(): THREE.CanvasTexture {
   const W = 1024, H = 512, e = document.createElement('canvas'); e.width = W; e.height = H; const c = e.getContext('2d')!, r = new Rng(31); c.lineCap = 'round';
   const needles = (x0: number, y0: number, x1: number, y1: number, len: number): void => {
     const n = Math.hypot(x1 - x0, y1 - y0) / 1.7, a = Math.atan2(y1 - y0, x1 - x0);
-    for (let i = 0; i < n; i++) { const t = i / n, x = x0 + (x1 - x0) * t, y = y0 + (y1 - y0) * t; for (const s of [-1, 1]) { const b = a + s * r.range(0.45, 1.05), l = len * (1 - t * 0.45) * r.range(0.7, 1.15), g = r.range(0, 1); c.strokeStyle = `rgb(${26 + g * 46},${62 + g * 62},${40 + g * 34})`; c.lineWidth = r.range(1.6, 2.9); c.beginPath(); c.moveTo(x, y); c.lineTo(x + Math.cos(b) * l, y + Math.sin(b) * l); c.stroke(); } }
+    for (let i = 0; i < n; i++) { const t = i / n, x = x0 + (x1 - x0) * t, y = y0 + (y1 - y0) * t; for (const s of [-1, 1]) { const b = a + s * r.range(0.45, 1.05), l = len * (1 - t * 0.45) * r.range(0.7, 1.15), g = r.range(0, 1); c.strokeStyle = `rgb(${24 + g * 46},${54 + g * 58},${26 + g * 20})`; c.lineWidth = r.range(1.6, 2.9); c.beginPath(); c.moveTo(x, y); c.lineTo(x + Math.cos(b) * l, y + Math.sin(b) * l); c.stroke(); } }
   };
   const twigs: number[][] = []; const main = [0, H / 2, W * 0.97, H / 2]; c.strokeStyle = '#3a2c22'; c.lineWidth = 11; c.beginPath(); c.moveTo(0, H / 2); c.lineTo(W * 0.9, H / 2); c.stroke();
   for (let i = 0; i < 15; i++) { const t = 0.05 + (i / 15) * 0.88, x = W * t, L = (H * 0.5) * Math.pow(Math.sin(Math.PI * Math.min(1, 0.28 + t * 0.72)), 0.8) * r.range(0.85, 1.05) + 14; for (const s of [-1, 1]) { const a = s * r.range(0.78, 0.98); twigs.push([x, H / 2, x + Math.cos(a) * L, H / 2 + Math.sin(a) * L]); } }
@@ -14,7 +14,7 @@ function branchTexture(): THREE.CanvasTexture {
   needles(main[0]!, main[1]!, main[2]!, main[3]!, 26);
   // Snow settles along the twigs in broken lumps, so that needles still show between them.
   const lump = (x: number, y: number, s: number): void => { for (let k = 0; k < 7; k++) { const v = 222 + r.range(0, 30); c.fillStyle = `rgba(${v - 6},${v + 1},${Math.min(255, v + 10)},.93)`; c.beginPath(); c.ellipse(x + r.range(-s, s), y + r.range(-s, s) * 0.6, s * r.range(0.35, 0.85), s * r.range(0.25, 0.6), r.range(0, 3), 0, 6.3); c.fill(); } };
-  for (const [x0, y0, x1, y1] of twigs) for (let t = 0.12; t < 0.96; t += 0.13) if (r.next() < 0.86) lump(x0! + (x1! - x0!) * t, y0! + (y1! - y0!) * t, r.range(10, 21) * (1.1 - t * 0.5)); for (let x = 10; x < W * 0.94; x += 21) if (r.next() < 0.82) lump(x, H / 2 + r.range(-5, 5), r.range(9, 19));
+  for (const [x0, y0, x1, y1] of twigs) for (let t = 0.12; t < 0.96; t += 0.13) if (r.next() < 0.27) lump(x0! + (x1! - x0!) * t, y0! + (y1! - y0!) * t, r.range(7, 14) * (1.1 - t * 0.5)); for (let x = 10; x < W * 0.94; x += 21) if (r.next() < 0.55) lump(x, H / 2 + r.range(-5, 5), r.range(8, 15));
   const t = new THREE.CanvasTexture(e); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4; return t;
 }
 
@@ -39,7 +39,7 @@ function foliage(seed: number): THREE.BufferGeometry {
 
 /** Keeps needles from dissolving far away and gives soft edges with multisampling. */
 function leafMaterial(map: THREE.Texture, wind: { time: THREE.IUniform; wind: THREE.IUniform } | null): THREE.MeshStandardMaterial {
-  const m = new THREE.MeshStandardMaterial({ map, vertexColors: true, roughness: 0.88, side: THREE.DoubleSide, alphaTest: 0.36, envMapIntensity: 0.9 });
+  const m = new THREE.MeshStandardMaterial({ map, vertexColors: true, roughness: 0.88, side: THREE.DoubleSide, alphaTest: 0.36, envMapIntensity: 0.5 });
   m.onBeforeCompile = (s) => {
     if (wind) { s.uniforms.time = wind.time; s.uniforms.wind = wind.wind; s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nuniform float time,wind;').replace('#include <begin_vertex>', '#include <begin_vertex>\nfloat ph_=instanceMatrix[3].x*.31+instanceMatrix[3].z*.17; float r_=length(position.xz); transformed.xz+=vec2(sin(time*1.3+ph_+position.y*3.),cos(time*1.1+ph_))*(.0016+.0011*abs(wind))*(position.y*position.y+r_*2.2); transformed.y+=sin(time*2.3+ph_+r_*30.)*r_*.012*(.3+abs(wind)*.25);'); }
     s.fragmentShader = s.fragmentShader.replace('#include <map_fragment>', '#include <map_fragment>\n{ vec2 d_=fwidth(vMapUv*1024.); diffuseColor.a*=1.+clamp(log2(max(max(d_.x,d_.y),1.)),0.,5.)*.22; }')
@@ -60,7 +60,7 @@ export function treeKit(renderer: THREE.WebGLRenderer, wind: { time: THREE.IUnif
   const rt = new THREE.WebGLRenderTarget(384, 768, { generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter, colorSpace: THREE.SRGBColorSpace, samples: 4 }), old = renderer.getClearAlpha(), tone = renderer.toneMapping, col = renderer.getClearColor(new THREE.Color()).clone();
   renderer.toneMapping = THREE.NoToneMapping; renderer.setClearColor('#5f7f78', 0); renderer.setRenderTarget(rt); renderer.clear(); renderer.render(scene, cam); renderer.setRenderTarget(null); renderer.setClearColor(col, old); renderer.toneMapping = tone; rt.texture.anisotropy = 4; flat.dispose();
   const pos: number[] = [], nor: number[] = [], uv: number[] = [], cc: number[] = [], idx: number[] = [];
-  for (let k = 0; k < 3; k++) { const a = (k / 3) * Math.PI + 0.2, ca = Math.cos(a), sa = Math.sin(a), b = pos.length / 3; for (const [s, h] of [[-1, -0.02], [1, -0.02], [-1, 1.02], [1, 1.02]] as const) { pos.push(ca * 0.26 * s, h, sa * 0.26 * s); const l = Math.hypot(0.75, 0.6); nor.push((ca * 0.75 * s) / l, 0.6 / l, (sa * 0.75 * s) / l); uv.push((s + 1) / 2, h > 0 ? 1 : 0); cc.push(1, 1, 1); } idx.push(b, b + 1, b + 2, b + 2, b + 1, b + 3); }
+  for (let k = 0; k < 3; k++) { const a = (k / 3) * Math.PI + 0.2, ca = Math.cos(a), sa = Math.sin(a), b = pos.length / 3; for (const [s, h] of [[-1, -0.02], [1, -0.02], [-1, 1.02], [1, 1.02]] as const) { pos.push(ca * 0.26 * s, h, sa * 0.26 * s); const l = Math.hypot(0.75, 0.6); nor.push((ca * 0.75 * s) / l, 0.6 / l, (sa * 0.75 * s) / l); uv.push((s + 1) / 2, h > 0 ? 1 : 0); cc.push(0.7, 0.84, 0.68); } idx.push(b, b + 1, b + 2, b + 2, b + 1, b + 3); }
   const far = new THREE.BufferGeometry(); far.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); far.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3)); far.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2)); far.setAttribute('color', new THREE.Float32BufferAttribute(cc, 3)); far.setIndex(idx);
   return { near, nearMat: leafMaterial(tex, wind), trunk, trunkMat, far, farMat: leafMaterial(rt.texture, null) };
 }
